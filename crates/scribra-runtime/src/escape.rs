@@ -106,8 +106,13 @@ pub fn decode_for_url_check(text: &str) -> String {
             };
             let len = digits.chars().take_while(|c| c.is_digit(radix)).count();
             if len > 0 {
-                let value = u32::from_str_radix(&digits[..len.min(8)], radix).ok();
-                out.push(value.and_then(char::from_u32).unwrap_or('\u{fffd}'));
+                // Browsers accept any number of leading zeros
+                // (`&#0000000058;` is `:`); out-of-range values, zero and
+                // surrogates decode to U+FFFD.
+                let significant = digits[..len].trim_start_matches('0');
+                let value = if significant.len() > 8 { None } else { u32::from_str_radix(significant, radix).ok() };
+                let decoded = value.filter(|v| *v != 0).and_then(char::from_u32).unwrap_or('\u{fffd}');
+                out.push(decoded);
                 let mut consumed = 1 + prefix + len;
                 if digits[len..].starts_with(';') {
                     consumed += 1;
@@ -166,6 +171,9 @@ mod tests {
     fn references_are_decoded_for_the_check() {
         assert_eq!(decode_for_url_check("jav&#x61;script&colon;"), "javascript:");
         assert_eq!(decode_for_url_check("&#106avascript:"), "javascript:");
+        assert_eq!(decode_for_url_check("javascript&#0000000058;"), "javascript:");
+        assert_eq!(decode_for_url_check("javascript&#x000000000003a"), "javascript:");
+        assert_eq!(decode_for_url_check("&#0;&#x110000;&#xD800;&#99999999999;"), "\u{fffd}".repeat(4));
         assert_eq!(decode_for_url_check("a&amp;b &unknown; &"), "a&b &unknown; &");
     }
 }

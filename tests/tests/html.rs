@@ -192,6 +192,8 @@ fn dangerous_urls_are_blocked() {
         (r#"<a href="{{ s }}:alert(1)">"#, context! { s: "javascript" }),
         (r#"<a href="jav&#x61;script&colon;{{ s }}">"#, context! { s: "alert(1)" }),
         (r#"<a href="&#106avascript:{{ s }}">"#, context! { s: "x" }),
+        (r#"<a href="javascript&#0000000058;{{ s }}">"#, context! { s: "alert(1)" }),
+        (r#"<a href="javascript&#x00000003A{{ s }}">"#, context! { s: "alert(1)" }),
         (r#"<img srcset="{{ a }} 1x, {{ b }} 2x">"#, context! { a: "/a.png", b: "javascript:x" }),
     ];
     for (template, model) in cases {
@@ -233,11 +235,21 @@ fn unescapable_contexts_are_compile_errors() {
         r#"<div sb-attr:onclick="x"></div>"#,
         r#"<div sb-attr:style="x"></div>"#,
         "<p title={{ x }}>",
+        r#"<svg><a><animate attributeName="href" values="{{ u }}"/></a></svg>"#,
+        r#"<svg><a><set attributeName="href" to="{{ u }}"/></a></svg>"#,
+        r#"<svg><animate attributeName="{{ a }}" from="0" to="1"/></svg>"#,
+        r#"<svg><animate sb-attr:by="u"></animate></svg>"#,
+        r#"<div onwebkitanimationend="{{ x }}">"#,
     ];
     for source in cases {
         let (code, ..) = compile_error(&engine, source);
         assert_eq!(code, codes::HTML_UNSAFE_CONTEXT.0, "{source}");
     }
+    // `on` + a name that is not an event is an ordinary attribute.
+    let model = context! { x: "<x>" };
+    let out = render_html(r#"<div one="{{ x }}" on-click="{{ x }}" only="{{ x }}"></div>"#, &model);
+    assert_eq!(out, r#"<div one="&lt;x&gt;" on-click="&lt;x&gt;" only="&lt;x&gt;"></div>"#);
+    assert_eq!(render_html(r#"<input values="{{ x }}">"#, &model), r#"<input values="&lt;x&gt;">"#);
     // Static script, style and handlers are fine.
     assert!(engine.compile_html(r#"<script>if (a<b) {}</script><div onclick="go()" style="x:y">"#).is_ok());
 }

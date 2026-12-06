@@ -208,13 +208,24 @@ Each dynamic value is escaped for the place it lands:
 | Text, and `textarea`/`title` content | `html.escape` (the same function as text mode: `& < > " '` and the .NET numeric references) |
 | Attribute value | Same escaping |
 | URL attribute | The URL check below runs on the assembled value, then dynamic parts are escaped as attribute values. URL attributes are `href`, `src`, `action`, `formaction`, `cite`, `poster`, `background`, `longdesc`, `usemap`, `ping`, `manifest`, `codebase`, `xlink:href`, `lowsrc`, `dynsrc`, `classid`, `archive`, `profile`, `icon`, `data` (on `object`), and each candidate of `srcset`/`imagesrcset` |
-| `script`, `style`, `on*` attributes, `style` and `srcdoc` attributes | **Compile error** (`SBR1103`) for any dynamic value, also through `sb-attr:`. `script`/`style` content is the one exception: it is allowed with `sb-raw` |
+| `script`, `style`, event handler attributes, `style` and `srcdoc` attributes | **Compile error** (`SBR1103`) for any dynamic value, also through `sb-attr:`. `script`/`style` content is the one exception: it is allowed with `sb-raw` |
+| `values`, `to`, `from`, `by` and `attributeName` of SVG `<animate>`, `<set>`, `<animateMotion>`, `<animateTransform>`, `<animateColor>` | **Compile error** (`SBR1103`): an animation can set any attribute, such as `href`, to a `javascript:` URL, so these values cannot be checked like a URL attribute |
 | Comments | Never evaluated |
+
+**Event handlers.** An attribute is an event handler when its name is
+`on` followed by a known event name: the event handler attributes of the
+HTML standard, CSS animation/transition, pointer, touch, fullscreen and
+device events, SVG 1.1 (`onbegin`, `onend`, ...), legacy engines, and any
+`onwebkit*`, `onmoz*` or `onms*` name (`scribra-html/src/unsafe_attrs.rs`).
+Other names that start with `on` (`one`, `only`, `on-click`) are ordinary
+attributes. The list must follow new events that browsers add.
 
 **URL check.** The check runs only when the attribute contains at least
 one dynamic part. Literal URLs written by the template author are trusted.
 1. Character references in the template text of the value are decoded
-   (`&colon;`, `&#x61;`, ...). Dynamic parts are taken raw.
+   (`&colon;`, `&#x61;`, ...) as browsers do: numeric references accept any
+   number of leading zeros (`&#0000000058;` is `:`), and zero, surrogates
+   and values past U+10FFFF become U+FFFD. Dynamic parts are taken raw.
 2. Leading and trailing C0 controls and spaces are trimmed, and ASCII tab,
    CR and LF are removed everywhere, as browsers do.
 3. A relative URL passes.
@@ -411,7 +422,17 @@ take the recommended option and record it:
   would have no branch to belong to, so it ends the chain.
 - Assignments are rejected in attribute values and allowed in text.
 - `SBR1105` is in the `Permission` category.
-- The element depth limit is a fixed 512, not the expression depth limit.
+- The element depth limit is a fixed 512. Elements with directives also
+  follow the parser's `expression_depth_limit` (default 250), because each
+  one nests statements in the AST. At most 100 diagnostics are kept per
+  template, so pathological input stays linear.
+- After review (2026-12-06): numeric character references skip leading
+  zeros in the URL check; dynamic values are refused in SVG animation
+  attributes; event handlers are `on` plus a known event name instead of
+  any `on*` name.
+- HTML mode does not apply Scriban's `auto_indent` to multi-line values:
+  values are written as they are (escaped), which keeps `<pre>` content
+  exact. Text mode is unchanged.
 
 ## Addendum A: editor support without extensions
 

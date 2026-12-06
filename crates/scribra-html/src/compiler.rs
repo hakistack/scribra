@@ -21,6 +21,7 @@ use scribra_syntax::{
 
 use crate::prefix::{Prefix, computed_attribute_name};
 use crate::tokenizer::{Attribute, is_raw_text, tokenize};
+use crate::unsafe_attrs::unsafe_reason;
 use crate::tree::{self, Element, Node, is_void};
 use crate::{HtmlNode, HtmlOptions, HtmlResult, MAX_ELEMENT_DEPTH};
 
@@ -200,11 +201,6 @@ fn url_kind(tag: &str, attr: &str) -> Option<bool> {
         "srcset" | "imagesrcset" => Some(true),
         _ => None,
     }
-}
-
-/// Attributes that hold script or style: dynamic values are refused.
-fn is_unsafe_attribute(name: &str) -> bool {
-    name.starts_with("on") || matches!(name, "style" | "srcdoc")
 }
 
 /// Diagnostics kept per template; later ones are dropped (each costs a
@@ -569,11 +565,11 @@ impl<'a> Compiler<'a> {
         let full = self.directive_name(attr);
         if name.is_empty() || name.contains(['"', '\'', '<', '{', '}']) {
             self.error(codes::HTML_DIRECTIVE, attr.name_span, format!("`{full}` does not name a valid attribute"));
-        } else if is_unsafe_attribute(name) {
+        } else if let Some(reason) = unsafe_reason(tag, name) {
             self.error(
                 codes::HTML_UNSAFE_CONTEXT,
                 attr.name_span,
-                format!("`{full}`: the attribute `{name}` holds script or CSS, which cannot be escaped; dynamic values are not allowed in it"),
+                format!("`{full}`: the attribute `{name}` {reason}, which escaping cannot make safe; dynamic values are not allowed in it"),
             );
         } else if static_names.contains(name) {
             self.error(
@@ -785,7 +781,7 @@ impl<'a> Compiler<'a> {
     }
 
     fn computed_attribute(&mut self, tag: &str, attr: &Attribute, name: &str, out: &mut Out) {
-        if name.is_empty() || is_unsafe_attribute(name) {
+        if name.is_empty() || unsafe_reason(tag, name).is_some() {
             return;
         }
         let Some(value) = self.directive_expr(attr) else { return };
@@ -806,12 +802,12 @@ impl<'a> Compiler<'a> {
             );
             return;
         }
-        if is_unsafe_attribute(&attr.name) {
+        if let Some(reason) = unsafe_reason(tag, &attr.name) {
             self.error(
                 codes::HTML_UNSAFE_CONTEXT,
                 value.inner,
                 format!(
-                    "The attribute `{}` holds script or CSS, which cannot be escaped; `{{{{ }}}}` is not allowed in it",
+                    "The attribute `{}` {reason}, which escaping cannot make safe; `{{{{ }}}}` is not allowed in it",
                     attr.name
                 ),
             );

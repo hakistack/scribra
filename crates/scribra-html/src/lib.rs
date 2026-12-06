@@ -24,6 +24,7 @@ mod compiler;
 mod prefix;
 mod tokenizer;
 mod tree;
+mod unsafe_attrs;
 
 use std::sync::Arc;
 
