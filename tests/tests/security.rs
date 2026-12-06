@@ -136,6 +136,10 @@ fn big_integer_ranges_are_lazy_with_every_limit_disabled() {
     let out =
         render(&engine, "{{ for i in (100000000000000000000..0) limit: 3 }}{{ i }},{{ end }}").expect("lazy loop");
     assert_eq!(out, "100000000000000000000,99999999999999999999,99999999999999999998,");
+    // `reversed` counts from the end exactly, past `usize::MAX` values.
+    let out = render(&engine, "{{ for i in (1..100000000000000000000) offset: 5 reversed limit: 2 }}{{ i }},{{ end }}")
+        .expect("lazy reversed loop");
+    assert_eq!(out, "100000000000000000000,99999999999999999999,");
     assert!(started.elapsed() < Duration::from_secs(1));
 
     // Materializing it is refused whatever the limits: no vector can hold it.

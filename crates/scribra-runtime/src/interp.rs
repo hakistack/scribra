@@ -1749,7 +1749,12 @@ impl LoopWindow {
                 if k >= *len {
                     return None;
                 }
-                source.get(ctx, if *reversed { start + len - 1 - k } else { start + k })
+                match (source, *reversed) {
+                    // Counted from the end: exact for ranges longer than
+                    // `usize::MAX`, whose `len` saturates.
+                    (LoopSource::Range(r), true) => r.get_from_end(k),
+                    (source, reversed) => source.get(ctx, if reversed { start + len - 1 - k } else { start + k }),
+                }
             }
             LoopItems::Live { source, skip, take, .. } => {
                 if take.is_some_and(|t| k >= t) {

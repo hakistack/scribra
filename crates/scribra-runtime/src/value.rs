@@ -930,6 +930,33 @@ impl Range {
         }
     }
 
+    /// The value `index` positions before the last one. Exact even when the
+    /// range holds more than `usize::MAX` values (where [`Self::len`]
+    /// saturates).
+    pub fn get_from_end(&self, index: usize) -> Option<Value> {
+        match &self.0 {
+            RangeRepr::Int { start, end, inclusive } => {
+                let diff = i128::from(*end) - i128::from(*start);
+                let len = diff.unsigned_abs() + u128::from(*inclusive);
+                let index = u128::try_from(index).ok()?;
+                if index >= len {
+                    return None;
+                }
+                let offset = i128::try_from(len - 1 - index).ok()?;
+                let value = if diff >= 0 { i128::from(*start) + offset } else { i128::from(*start) - offset };
+                i64::try_from(value).ok().map(Value::Int)
+            }
+            RangeRepr::Big(b) => {
+                let index = BigInt::from(index);
+                if index >= b.count {
+                    return None;
+                }
+                let offset = &b.count - 1 - index;
+                Some(Value::from_bigint(if b.descending { &b.first - offset } else { &b.first + offset }))
+            }
+        }
+    }
+
     /// Iterates the values lazily.
     pub fn iter(&self) -> impl Iterator<Item = Value> + '_ {
         (0..self.len()).map_while(|i| self.get(i))

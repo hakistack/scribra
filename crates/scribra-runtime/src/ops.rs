@@ -1447,5 +1447,12 @@ mod tests {
         assert_eq!(range.len(), usize::MAX);
         assert!(same(&range.count(), &exact(end + 1)));
         assert!(same(&range.get(5).expect("value"), &Value::Int(5)));
+        // Counting from the end stays exact past `usize::MAX`.
+        let last: BigInt = "99999999999999999999".parse().expect("number");
+        assert!(same(&range.get_from_end(1).expect("value"), &exact(last)));
+        let down = Range::new(10, 1, true);
+        assert!(same(&down.get_from_end(0).expect("value"), &Value::Int(1)));
+        assert!(same(&Range::new(i64::MIN, i64::MAX, true).get_from_end(0).expect("value"), &Value::Int(i64::MAX)));
+        assert!(Range::new(1, 1, false).get_from_end(0).is_none());
     }
 }
