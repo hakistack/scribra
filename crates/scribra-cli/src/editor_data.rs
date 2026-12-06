@@ -131,7 +131,8 @@ pub(crate) fn run(args: &EditorDataArgs) -> Result<ExitCode, String> {
     }
     eprintln!(
         "VS Code: add \"html.customData\": [\"<path>/{VSCODE_FILE}\"] to .vscode/settings.json\n\
-         JetBrains: add \"web-types\": \"<path>/{WEB_TYPES_FILE}\" to the project's package.json"
+         JetBrains: add \"web-types\": \"<path>/{WEB_TYPES_FILE}\" to a package.json at the project root\n\
+         (it covers the files below that package.json's folder)"
     );
     Ok(ExitCode::SUCCESS)
 }

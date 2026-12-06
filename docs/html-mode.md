@@ -191,8 +191,22 @@ scribra gen-editor-data --out .editor
   ```
 
   web-types supports patterns, so every `sb-attr:NAME` is covered.
-  JetBrains IDEs never flag `data-*` attributes, so the `data-sb-*` form
-  works even without this file.
+
+  Verified in RustRover 2026.3 on 2026-12-06:
+  - With the file, the IDE stops reporting the directives as unknown
+    attributes. Misspelled ones, such as `sb-bogus`, are still reported.
+  - The `web-types` field applies to the folder that holds that
+    `package.json` and everything below it. Put the `package.json` at the
+    project root, or in a folder above the templates.
+  - The field also accepts an array of paths.
+  - Since 2023.1, IntelliJ-based IDEs need no JavaScript plugin for this.
+
+  Without the file, JetBrains IDEs:
+  - report `sb-*` attributes as "not allowed here" (warnings);
+  - report `sb-attr:NAME` as an **error** ("Namespace 'sb-attr' is not
+    bound"), because the colon reads as an XML namespace prefix;
+  - accept every `data-sb-*` form, including `data-sb-attr-NAME`, with no
+    setup.
 
 ## Checking templates
 

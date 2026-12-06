@@ -1,8 +1,18 @@
-# Scribra
+<img src="assets/scribra-logo.png" alt="Scribra logo" width="72" height="72" align="left">
 
-A safe, sandboxed **template and scripting engine for Rust**, compatible
-with the [Scriban](https://github.com/scriban/scriban) language (reference
-version **7.6.1**).
+# scribra
+
+**Native Rust Template & Scripting Engine**
+
+<br clear="left">
+
+---
+
+Scribra is a fast, safe, embeddable engine for templates and scripts. It is
+written from scratch in Rust and uses [Scriban 7.6.1](https://github.com/scriban/scriban)
+as its language compatibility reference.
+
+`Rust Native` · [`Open Source`](LICENSE) · `Embeddable` · [`Sandboxed`](docs/security-model.md)
 
 ```rust
 use scribra::{Template, context};
@@ -89,8 +99,9 @@ schemes outside an allowlist are blocked). Dynamic values in `<script>`,
 `scribra gen-editor-data --out .editor`, then:
 - **VS Code:** in `.vscode/settings.json`, set
   `"html.customData": ["./.editor/scribra.html-data.json"]`.
-- **JetBrains:** in the project's `package.json`, set
-  `"web-types": "./.editor/web-types.json"`.
+- **JetBrains:** in a `package.json` at the project root, set
+  `"web-types": "./.editor/web-types.json"`. This is verified in RustRover
+  2026.3. Without it, `data-sb-*` attributes still work.
 
 **CI.** `scribra check templates/` reports
 `file:line:column: error[SBRnnnn]: message`, and `--format json` gives the
