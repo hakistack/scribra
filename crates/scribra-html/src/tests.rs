@@ -125,8 +125,32 @@ proptest! {
 }
 
 #[test]
+fn every_catalog_directive_is_recognized() {
+    for directive in crate::DIRECTIVES {
+        for prefix in ["sb-", "data-sb-"] {
+            let name = if directive.is_family() {
+                format!("{prefix}{}title", directive.name)
+            } else {
+                format!("{prefix}{}", directive.name)
+            };
+            let value =
+                directive.examples.first().map_or(String::new(), |e| format!("=\"{}\"", e.replace('\'', "&#39;")));
+            let text = format!("<script {name}{value}></script>");
+            let result = compile_str(&text);
+            assert!(
+                !result.diagnostics.iter().any(|d| d.message.contains("Unknown directive")),
+                "{text}: {:?}",
+                result.diagnostics
+            );
+        }
+    }
+}
+
+#[test]
 fn each_error_is_reported_once() {
-    let result = compile_str("<ul><li sb-for=\"x in xs\">a</li><li sb-elsee>b</li><li sb-if=\"a\">c</li> <li sb-else sb-iff>d</li></ul>");
+    let result = compile_str(
+        "<ul><li sb-for=\"x in xs\">a</li><li sb-elsee>b</li><li sb-if=\"a\">c</li> <li sb-else sb-iff>d</li></ul>",
+    );
     let messages: Vec<&str> = result.diagnostics.iter().map(|d| d.message.as_str()).collect();
     assert_eq!(messages.len(), 2, "{messages:#?}");
 }

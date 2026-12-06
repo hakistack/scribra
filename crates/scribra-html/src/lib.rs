@@ -20,6 +20,7 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+mod catalog;
 mod compiler;
 mod prefix;
 mod tokenizer;
@@ -27,6 +28,8 @@ mod tree;
 mod unsafe_attrs;
 
 use std::sync::Arc;
+
+pub use catalog::{COMMON_COMPUTED_ATTRIBUTES, DIRECTIVES, DirectiveInfo};
 
 use scribra_syntax::ast::Page;
 use scribra_syntax::{Diagnostics, ParserOptions, Position, SourceFile, Span};

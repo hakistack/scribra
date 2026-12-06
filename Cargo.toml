@@ -6,6 +6,7 @@ members = [
     "crates/scribra-stdlib",
     "crates/scribra-html",
     "crates/scribra",
+    "crates/scribra-cli",
     "tests",
 ]
 default-members = [
@@ -14,6 +15,7 @@ default-members = [
     "crates/scribra-stdlib",
     "crates/scribra-html",
     "crates/scribra",
+    "crates/scribra-cli",
 ]
 
 [workspace.package]
@@ -33,6 +35,9 @@ scribra-runtime = { path = "crates/scribra-runtime", version = "0.1.0" }
 scribra-stdlib = { path = "crates/scribra-stdlib", version = "0.1.0" }
 scribra-html = { path = "crates/scribra-html", version = "0.1.0" }
 scribra = { path = "crates/scribra", version = "0.1.0" }
+
+# CLI only (crates/scribra-cli); never a dependency of the library crates.
+clap = { version = "4.6", features = ["derive"] }
 
 indexmap = "2.14"
 num-bigint = "0.5"

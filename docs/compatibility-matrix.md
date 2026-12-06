@@ -103,7 +103,7 @@ Every row marked Verified is backed by tests that run in CI.
 | Feature | Status |
 |---|---|
 | Instruction budget, wall-clock timeout, `CancellationToken`, collection size limit, include depth limit, source size limit | Scribra extension (ADR 0009) |
-| `Capabilities` (include, clock) | Scribra extension |
+| `Capabilities` (include, clock, raw_html) | Scribra extension |
 | Native stack safety on any thread (stack growth plus a logical depth budget) | Scribra extension (ADR 0014) |
 | Frozen, shared input data; cycle breaking at the end of a render | Scribra extension (ADR 0008) |
 | Sandboxed `FileSystemLoader` (canonical roots, no traversal or symlink escape) | Scribra extension |
@@ -112,6 +112,8 @@ Every row marked Verified is backed by tests that run in CI.
 | Structured diagnostics with stable `SBRnnnn` codes | Scribra extension (ADR 0011) |
 | Template analysis (`Template::analyze`: variables, member paths, functions, includes) | Scribra extension |
 | Streaming output (`render_to_writer`, `render_to_output`) | Scribra extension |
+| HTML mode: `sb-*` directives, context-aware escaping, `raw_html` capability, node ids (feature `html`) | Scribra extension (ADR 0019). Not a Scriban feature; text mode is unchanged |
+| `scribra check` and `scribra gen-editor-data` command line | Scribra extension (ADR 0019, Addendum A) |
 
 ## Not in this pass
 
@@ -120,7 +122,6 @@ Every row marked Verified is backed by tests that run in CI.
 - schema validation
 - proc-macros
 - WASM bindings
-- CLI
 - LSP
 
 The core crates compile for `wasm32-unknown-unknown`, which CI checks.

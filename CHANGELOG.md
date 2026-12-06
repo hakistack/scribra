@@ -31,8 +31,27 @@ All notable changes to this project are documented here. The format follows
   recorded baseline and profile in `docs/performance-strategy.md`.
 - Property tests for numeric operators and conversions in
   `scribra-runtime` (`ops.rs`).
+- HTML mode (ADR 0019, feature `html`, crate `scribra-html`):
+  - valid-HTML templates with `sb-for`, `sb-if`/`sb-else-if`/`sb-else`,
+    `sb-with`, `sb-attr:NAME`, `sb-text`, `sb-html`, `sb-raw` and
+    `<template sb-*>`, each also as `data-sb-*`;
+  - context-aware escaping (text, attributes, URL scheme allowlist), with
+    compile errors for dynamic values in script, style, event-handler and
+    SVG animation contexts;
+  - the `raw_html` capability for unescaped output;
+  - optional `data-sb-n` node ids and `Template::html_nodes`;
+  - diagnostics `SBR1101`–`SBR1105` with HTML lines and columns.
+- `scribra` command line (`crates/scribra-cli`):
+  - `scribra check` reports `file:line:column` diagnostics or versioned
+    JSON, with exit status 0/1/2;
+  - `scribra gen-editor-data` writes VS Code `html.customData` and
+    JetBrains `web-types` files.
 
 ### Fixed
+
+- `for ... reversed` over a range with more than `usize::MAX` values
+  started from the wrong value (`u64::MAX`). It now counts exactly from
+  the end.
 
 - A range with big-integer bounds reserved its whole size up front:
   `{{ 0..100000000000000000000 }}` with `Limits::unlimited()` aborted the

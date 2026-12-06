@@ -1,0 +1,28 @@
+[package]
+name = "scribra-cli"
+description = "Command-line tools for Scribra: check templates, generate editor data"
+readme = "../../README.md"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[[bin]]
+name = "scribra"
+path = "src/main.rs"
+# The binary shares the library's name; its docs would overwrite the library's.
+doc = false
+
+[dependencies]
+scribra = { workspace = true, features = ["serde", "stdlib", "html"] }
+scribra-html.workspace = true
+clap = { workspace = true }
+serde_json.workspace = true
+
+[lints]
+workspace = true

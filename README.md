@@ -32,11 +32,16 @@ Pre-1.0. The Scriban language (template, script and expression modes) and the
 eight builtin namespaces (`array`, `date`, `html`, `math`, `object`, `regex`,
 `string` and `timespan`) are implemented.
 
+An optional [HTML mode](docs/html-mode.md) (feature `html`) compiles valid
+HTML with `sb-*` attribute directives and escapes every value for its
+context. The `scribra` command line (`crates/scribra-cli`) checks templates
+and generates editor data.
+
 Not yet available:
 - the Liquid frontend
 - a bytecode VM
 - async rendering
-- a CLI, LSP and WASM bindings
+- an LSP and WASM bindings
 
 See [implementation status](docs/implementation-status.md) and the
 [roadmap](docs/implementation-roadmap.md).
@@ -60,6 +65,36 @@ Features:
 - `serde` (default): render any `Serialize` model and use `evaluate_as::<T>()`.
 - `stdlib` (default): the builtin functions.
 - `fs`: `FileSystemLoader` for `include`.
+- `html`: [HTML mode](docs/html-mode.md): `Template::parse_html`,
+  `Engine::compile_html`.
+
+### HTML templates
+
+```html
+<ul>
+  <li sb-for="item in items" sb-attr:class="item.kind">
+    <a href="/items/{{ item.id }}">{{ item.name }}</a>
+  </li>
+  <li sb-else>No items</li>
+</ul>
+```
+
+The template is plain HTML, so any editor or browser opens it. Values are
+escaped by context: text, attributes, and URLs (`javascript:` and other
+schemes outside an allowlist are blocked). Dynamic values in `<script>`,
+`<style>`, event handlers and `style=` are compile errors. See
+[docs/html-mode.md](docs/html-mode.md).
+
+**Editors, without extensions.** Run
+`scribra gen-editor-data --out .editor`, then:
+- **VS Code:** in `.vscode/settings.json`, set
+  `"html.customData": ["./.editor/scribra.html-data.json"]`.
+- **JetBrains:** in the project's `package.json`, set
+  `"web-types": "./.editor/web-types.json"`.
+
+**CI.** `scribra check templates/` reports
+`file:line:column: error[SBRnnnn]: message`, and `--format json` gives the
+same as JSON. The exit status is non-zero when there are errors.
 
 ### An engine with configuration and host functions
 
@@ -97,6 +132,7 @@ one with `cargo run -p scribra --example basic`.
 
 - [Architecture](docs/architecture.md) and [decision records](docs/decisions/)
 - [Language specification](docs/language-specification.md) and [runtime semantics](docs/runtime-semantics.md)
+- [HTML mode](docs/html-mode.md)
 - [Security model](docs/security-model.md)
 - [Compatibility matrix](docs/compatibility-matrix.md) and [report](docs/compatibility-report.md)
 - [Performance strategy](docs/performance-strategy.md)

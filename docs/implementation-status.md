@@ -1,6 +1,7 @@
 # Implementation status
 
-Last updated: 2026-12-06. Covers **Phases 0–4** (see
+Last updated: 2026-12-06. Covers **Phases 0–4** and **HTML mode**
+(ADR 0019, including Addendum A1–A4; see
 [implementation-roadmap.md](implementation-roadmap.md)). The reference
 engine is Scriban **7.6.1**, commit `6e278bc7`.
 
@@ -30,10 +31,12 @@ Feature-level status: [compatibility-matrix.md](compatibility-matrix.md).
 | `scribra-syntax` | `Span`/`SourceFile`, diagnostics with `SBRnnnn` codes, mode-based lexer, recursive-descent/precedence parser, AST, visitors, `analyze()`, printers, .NET number formatting, stack-safety helpers | Complete for the Scriban grammar; Liquid not started |
 | `scribra-runtime` | `Value` model, conversions, operators (`ops`), tree-walking interpreter, `Context`, limits, capabilities, cancellation, host-function ABI, loaders, includes, output sinks, `DateTime`/`TimeSpan` | Complete |
 | `scribra-stdlib` | `array`, `date`, `html`, `math`, `object`, `regex`, `string`, `timespan`; date formatting/parsing, cultures, JSON | Complete; cultures and regex are Partial (see matrix) |
-| `scribra` | `Engine`/`EngineBuilder`, `Template`, `Script`, `Expression`, `context!`, serde bridge, `FileSystemLoader` (`fs` feature) | Complete |
+| `scribra` | `Engine`/`EngineBuilder`, `Template`, `Script`, `Expression`, `context!`, serde bridge, `FileSystemLoader` (`fs` feature), HTML mode (`html` feature) | Complete |
+| `scribra-html` | HTML mode (ADR 0019): span-preserving tokenizer, light element tree, compiler to the AST with `Escape` nodes, `sb-*`/`data-sb-*` directives, directive catalog | Complete for the first version; components and typed models (A5) are phase 2 |
+| `scribra-cli` | `scribra check` (text or JSON diagnostics, exit status 0/1/2) and `scribra gen-editor-data` (VS Code custom data, JetBrains web-types) | Complete for Addendum A1 and A4 |
 | `scribra-tests` | compatibility, differential, security and integration suites; `differential-golden` and `compat-report` bins | Complete |
 | `tools/scriban-oracle` | .NET 10 program that runs Scriban 7.6.1 (dev/test only) | Complete |
-| `fuzz/` | cargo-fuzz targets: `lexer`, `parser`, `template_render`, `script_eval`, `expression_eval` | Complete |
+| `fuzz/` | cargo-fuzz targets: `lexer`, `parser`, `template_render`, `script_eval`, `expression_eval`, `html_compile` | Complete |
 
 ## Decisions recorded
 
@@ -64,6 +67,11 @@ autonomously during implementation:
 | Source size limit (`max_source_len`, `SBR1003`) | ADR 0002, security model |
 | Oracle runs with invariant culture, ICU enabled and `TZ=UTC`; answers recorded | ADR 0015 |
 | MSRV 1.88 | ADR 0018 |
+| HTML mode: own tokenizer, `ExprKind::Escape`, URL parts as an array, `sb-with` around the whole element, whitespace-only chains, 512-element and parser-limit directive depth, 100-diagnostic cap | ADR 0019 |
+| `data-sb-*` aliases (`attr:` and `attr-` separators), `data-sb-n` reserved, assignments only in text | ADR 0019, Addendum A |
+| Event handlers are `on` + a known event; SVG animation values refused; numeric references skip leading zeros | ADR 0019 (review fixes) |
+| HTML mode does not apply `auto_indent` to multi-line values | ADR 0019 |
+| `scribra check` output and JSON layout (version 1); `clap` for the CLI only | ADR 0019, Addendum A4 |
 
 ## Verification (2026-12-06, macOS arm64, Rust 1.100)
 
@@ -71,16 +79,17 @@ autonomously during implementation:
 |---|---|
 | `cargo fmt --all -- --check` | pass |
 | `cargo clippy --workspace --all-targets --all-features -- -D warnings` | pass |
-| `cargo test --workspace --all-features` | pass. The compatibility (17 categories and namespaces), differential (20,916 cases), security (29), integration (14), runtime property tests (23), unit and doc tests all succeed. |
+| `cargo test --workspace --all-features` | pass. The compatibility (17 categories and namespaces), differential (20,916 cases), security (36, 7 of them in HTML mode), integration (14), HTML mode (18 integration, 15 unit with property tests), CLI (4), runtime unit and property tests (27), and doc tests all succeed. |
 | `cargo test -p scribra --no-default-features` | pass |
 | `cargo doc --workspace --all-features --no-deps` | pass |
-| `cargo check -p scribra --target wasm32-unknown-unknown` | pass |
+| `cargo check -p scribra --features html --target wasm32-unknown-unknown` | pass |
 | `cargo deny check` | pass (advisories, bans, licenses, sources) |
 | `cargo bench -p scribra --bench render` | runs; baseline in [performance-strategy.md](performance-strategy.md) |
 | `PROPTEST_CASES=10000 cargo test -p scribra-runtime` | pass |
 | Examples (`basic`, `serde`, `engine`, `expression`, `script`, `host_function`) | run successfully |
 | Differential suite against the live oracle | pass |
-| Fuzzing (each target 45 s, nightly, libFuzzer) | no crashes |
+| Fuzzing (each target 45 s, nightly, libFuzzer; `html_compile` 60 s, about 800,000 runs) | no crashes |
+| MSRV (1.88) build | not re-run for HTML mode and the CLI: no 1.88 toolchain on this machine. CI runs it |
 
 The CI workflows (`.github/workflows/ci.yml`, `compat.yml`) automate these
 checks on Linux, macOS and Windows with stable Rust and the MSRV. They have
@@ -142,12 +151,16 @@ An external review of the snapshot listed six items. Status:
 | 2 | `for` materialized the whole collection | Fixed: index-based windows with Scriban's mutation semantics; security tests and oracle cases |
 | 3 | Silent skips in the compatibility harness; `liquid` keyword | Fixed: skips reported and pinned; keyword removed |
 | 4 | No benchmarks | Done: criterion suite, baseline and profile. Optimization not started |
-| 5 | Initial commit, ADRs, matrix, README | ADRs, matrix and README exist. **The initial commit is not made**: it needs the repository owner's approval |
+| 5 | Initial commit, ADRs, matrix, README | Done: the initial commit was made by the repository owner |
 | 6 | No runtime unit tests | Done: 23 property and example tests in `ops.rs` |
 
 ## Next step
 
-Optimizations that the profile supports, each checked against the
+HTML mode, phase 2 (ADR 0019): `<sb-component>` components, typed models
+from `.types.ts` files checked by `scribra check` (Addendum A5), and the
+`check --consistent-prefix` warning.
+
+Engine performance: optimizations that the profile supports, each checked against the
 differential suite and the baseline:
 1. a checked `i64` fast path in `ops`;
 2. reusing the loop-state keys;

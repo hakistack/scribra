@@ -18,8 +18,10 @@ Scriban 7.6.1.
 | 5 | Async rendering (async loaders and host functions), compiled-template caching, include caching | Planned |
 | 6 | Performance: reproducible benchmarks (criterion and the same workloads on Scriban), allocation reduction, a bytecode VM that reuses `scribra-runtime::ops` | Planned |
 | 7 | Liquid frontend (the `500-liquid` fixtures, with `Language::Liquid` parsing into the same AST) | Planned |
-| 8 | Tooling: CLI, LSP (formatting may need a concrete syntax tree; ADR 0005), schema/type checking of models, proc-macros for host types | Planned |
+| 8 | Tooling: CLI beyond `check`/`gen-editor-data` (which shipped with HTML mode, ADR 0019), LSP (formatting may need a concrete syntax tree; ADR 0005), schema/type checking of models, proc-macros for host types | Planned |
 | 9 | WASM bindings (`wasm-bindgen` package) on top of the wasm-compatible core | Planned |
+| HTML | HTML mode (ADR 0019): frontend, escaping, data-sb-* aliases, `scribra check`, editor data | **Done** |
+| HTML-2 | HTML components (`<sb-component>`), typed models from `.types.ts` files (ADR 0019 A5), `check --consistent-prefix` | Planned |
 
 ## Next steps (Phase 5 and 6 preparation)
 
