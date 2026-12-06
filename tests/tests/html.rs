@@ -81,7 +81,8 @@ fn whitespace_follows_the_owning_element() {
 #[test]
 fn loop_options_and_variables() {
     // Same semantics as text mode (verified against Scriban there).
-    let source = r#"<i sb-for="x in (1..10) offset: 2 limit: 3 reversed">{{ for.index }}:{{ x }}{{ for.last ? '.' : ',' }}</i>"#;
+    let source =
+        r#"<i sb-for="x in (1..10) offset: 2 limit: 3 reversed">{{ for.index }}:{{ x }}{{ for.last ? '.' : ',' }}</i>"#;
     let text = "{{ for x in (1..10) offset: 2 limit: 3 reversed }}<i>{{ for.index }}:{{ x }}{{ for.last ? '.' : ',' }}</i>{{ end }}";
     let expected = Template::parse(text).expect("text").render_value(&Value::Null).expect("text render");
     assert_eq!(render_html(source, &Value::Null), expected);
@@ -95,7 +96,8 @@ fn directives_accept_the_data_form() {
     let model = context! { xs: ["a"], ok: true, c: "x", t: "<t>" };
     let plain = r#"<p sb-for="x in xs" sb-attr:class="c">{{ x }}</p><b sb-if="ok" sb-text="t"></b><i sb-else>no</i>"#;
     let data = r#"<p data-sb-for="x in xs" data-sb-attr:class="c">{{ x }}</p><b data-sb-if="ok" data-sb-text="t"></b><i data-sb-else>no</i>"#;
-    let hyphen = r#"<p data-sb-for="x in xs" data-sb-attr-class="c">{{ x }}</p><b sb-if="ok" sb-text="t"></b><i sb-else>no</i>"#;
+    let hyphen =
+        r#"<p data-sb-for="x in xs" data-sb-attr-class="c">{{ x }}</p><b sb-if="ok" sb-text="t"></b><i sb-else>no</i>"#;
     let expected = r#"<p class="x">a</p><b>&lt;t&gt;</b>"#;
     for source in [plain, data, hyphen] {
         assert_eq!(render_html(source, &model), expected, "{source}");
@@ -111,14 +113,19 @@ fn directives_accept_the_data_form() {
 #[test]
 fn custom_prefix() {
     let options = HtmlOptions { prefix: "x-".into(), ..HtmlOptions::default() };
-    let template = Engine::new().compile_html_with(r#"<p x-if="a" sb-if="b">x</p><b data-x-text="t"></b>"#, &options).expect("compile");
+    let template = Engine::new()
+        .compile_html_with(r#"<p x-if="a" sb-if="b">x</p><b data-x-text="t"></b>"#, &options)
+        .expect("compile");
     assert_eq!(template.render_value(&context! { a: true, t: "T" }).expect("render"), r#"<p sb-if="b">x</p><b>T</b>"#);
 }
 
 #[test]
 fn computed_attributes() {
     let source = r#"<input sb-attr:value="v" sb-attr:disabled="d" sb-attr:data-n="n">"#;
-    assert_eq!(render_html(source, &context! { v: "a\"b", d: true, n: 3 }), r#"<input value="a&quot;b" disabled="" data-n="3">"#);
+    assert_eq!(
+        render_html(source, &context! { v: "a\"b", d: true, n: 3 }),
+        r#"<input value="a&quot;b" disabled="" data-n="3">"#
+    );
     assert_eq!(render_html(source, &context! { v: (Value::Null), d: false }), "<input>");
 }
 
@@ -265,7 +272,10 @@ fn raw_html_needs_the_capability() {
     }
     let engine = raw_engine();
     let model = context! { h: "<b>1</b>" };
-    assert_eq!(engine.compile_html(sources[0]).expect("raw").render_value(&model).expect("render"), "<div><b>1</b></div>");
+    assert_eq!(
+        engine.compile_html(sources[0]).expect("raw").render_value(&model).expect("render"),
+        "<div><b>1</b></div>"
+    );
     assert_eq!(
         engine.compile_html(sources[1]).expect("raw").render_value(&model).expect("render"),
         "<script sb-raw>var c = <b>1</b>;</script>".replace(" sb-raw", "")
@@ -289,7 +299,13 @@ fn errors_report_code_line_and_column() {
         ("<ul>\n  <li sb-for=\"x in xs +\">x</li>\n</ul>", codes::SYNTAX.0, 2, 24, ""),
         ("<div>\n  <span>x</div>", codes::HTML_MARKUP.0, 2, 3, "Missing end tag `</span>`"),
         ("<div sb-iff=\"a\"></div>", codes::HTML_DIRECTIVE.0, 1, 6, "Unknown directive `sb-iff`"),
-        ("<p>\n  {{ for x in xs }}{{ x }}{{ end }}</p>", codes::HTML_STATEMENT.0, 2, 6, "use `sb-for` on the element that repeats"),
+        (
+            "<p>\n  {{ for x in xs }}{{ x }}{{ end }}</p>",
+            codes::HTML_STATEMENT.0,
+            2,
+            6,
+            "use `sb-for` on the element that repeats",
+        ),
         ("<p>{{ if a }}x{{ end }}</p>", codes::HTML_STATEMENT.0, 1, 7, "`sb-if`"),
         ("<p>{{ capture x }}y{{ end }}</p>", codes::HTML_STATEMENT.0, 1, 7, "not available in HTML mode"),
         ("<p sb-if=\"a\">x", codes::HTML_MARKUP.0, 1, 1, "no end tag"),
@@ -328,12 +344,20 @@ fn node_ids_map_rendered_elements_to_the_template() {
     assert_eq!(nodes.len(), 5);
     assert_eq!((&*nodes[1].tag, nodes[1].position.line, nodes[1].position.column), ("li", 1, 2));
     assert_eq!(&*nodes[3].tag, "template");
-    assert!(Template::parse_html(source).expect("compile").render_value(&context! { xs: [1] }).expect("render").find("data-sb-n").is_none());
+    assert!(
+        Template::parse_html(source)
+            .expect("compile")
+            .render_value(&context! { xs: [1] })
+            .expect("render")
+            .find("data-sb-n")
+            .is_none()
+    );
 }
 
 #[test]
 fn analysis_sees_html_expressions() {
-    let template = Template::parse_html(r#"<p sb-for="x in items" title="{{ user.name }}">{{ x.price }}</p>"#).expect("compile");
+    let template =
+        Template::parse_html(r#"<p sb-for="x in items" title="{{ user.name }}">{{ x.price }}</p>"#).expect("compile");
     let analysis = format!("{:?}", template.analyze());
     for name in ["items", "user"] {
         assert!(analysis.contains(name), "{name} missing from {analysis}");

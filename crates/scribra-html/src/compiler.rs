@@ -21,8 +21,8 @@ use scribra_syntax::{
 
 use crate::prefix::{Prefix, computed_attribute_name};
 use crate::tokenizer::{Attribute, is_raw_text, tokenize};
-use crate::unsafe_attrs::unsafe_reason;
 use crate::tree::{self, Element, Node, is_void};
+use crate::unsafe_attrs::unsafe_reason;
 use crate::{HtmlNode, HtmlOptions, HtmlResult, MAX_ELEMENT_DEPTH};
 
 pub(crate) fn compile(source: &SourceFile, options: &HtmlOptions, parser: ParserOptions, raw_html: bool) -> HtmlResult {
@@ -367,9 +367,11 @@ impl<'a> Compiler<'a> {
             let Some(Node::Element(element)) = nodes.get(candidate) else { break };
             // Look at the names first: analyzing a sibling that is not part
             // of the chain would report its errors twice.
-            let continues = element.tag.attrs.iter().any(|a| {
-                self.prefixes.strip(&a.name).is_some_and(|(d, _)| matches!(d, "else" | "else-if"))
-            });
+            let continues = element
+                .tag
+                .attrs
+                .iter()
+                .any(|a| self.prefixes.strip(&a.name).is_some_and(|(d, _)| matches!(d, "else" | "else-if")));
             if !continues {
                 break;
             }

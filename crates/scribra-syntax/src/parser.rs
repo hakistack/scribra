@@ -417,7 +417,13 @@ impl<'a> Parser<'a> {
         Self::with_lexer(source, text, lexer, options, true)
     }
 
-    fn with_lexer(source: &'a SourceFile, text: &'a str, lexer: Lexer<'a>, options: ParserOptions, ranged: bool) -> Self {
+    fn with_lexer(
+        source: &'a SourceFile,
+        text: &'a str,
+        lexer: Lexer<'a>,
+        options: ParserOptions,
+        ranged: bool,
+    ) -> Self {
         let mut parser = Self {
             source,
             text,
@@ -1144,13 +1150,11 @@ impl<'a> Parser<'a> {
         let ForHeader { variable, iterator, options } = header;
         let mut body = Block::default();
         let mut else_body = None;
-        if variable.is_some() {
-            if self.expect_end_of_statement() {
-                let (block, attached) = self.parse_block(ctx, Parent::For, true)?;
-                body = block;
-                if let Some(Stmt { kind: StmtKind::Else(else_stmt), .. }) = attached {
-                    else_body = Some(else_stmt.body);
-                }
+        if variable.is_some() && self.expect_end_of_statement() {
+            let (block, attached) = self.parse_block(ctx, Parent::For, true)?;
+            body = block;
+            if let Some(Stmt { kind: StmtKind::Else(else_stmt), .. }) = attached {
+                else_body = Some(else_stmt.body);
             }
         }
         Ok(Stmt {

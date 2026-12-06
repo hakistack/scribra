@@ -44,11 +44,8 @@ pub fn url_allowed(url: &str, srcset: bool, schemes: &[impl AsRef<str>]) -> bool
 }
 
 fn single_url_allowed(url: &str, schemes: &[impl AsRef<str>]) -> bool {
-    let cleaned: String = url
-        .trim_matches(|c: char| c <= ' ')
-        .chars()
-        .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
-        .collect();
+    let cleaned: String =
+        url.trim_matches(|c: char| c <= ' ').chars().filter(|c| !matches!(c, '\t' | '\n' | '\r')).collect();
     let Some(scheme) = scheme_of(&cleaned) else {
         return true;
     };
@@ -140,7 +137,8 @@ mod tests {
 
     #[test]
     fn relative_and_allowed_urls_pass() {
-        for url in ["/a/b", "a/b?c:d", "#x", "?q=a:b", "https://x.test/", "HTTPS://x", "mailto:a@b", "", "//cdn.test/x"] {
+        for url in ["/a/b", "a/b?c:d", "#x", "?q=a:b", "https://x.test/", "HTTPS://x", "mailto:a@b", "", "//cdn.test/x"]
+        {
             assert!(url_allowed(url, false, SCHEMES), "{url}");
         }
     }

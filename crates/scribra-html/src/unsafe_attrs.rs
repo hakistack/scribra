@@ -5,6 +5,7 @@
 /// (global, window and document event handlers), the CSS, pointer, touch,
 /// fullscreen and device specs, SVG 1.1, and legacy engines. Vendor
 /// prefixes (`webkit`, `moz`, `ms`) are matched separately.
+#[rustfmt::skip]
 const EVENTS: &[&str] = &[
     // HTML: GlobalEventHandlers
     "abort", "auxclick", "beforeinput", "beforematch", "beforetoggle", "blur", "cancel", "canplay",
@@ -88,10 +89,23 @@ mod tests {
 
     #[test]
     fn event_handlers_are_on_plus_a_known_event() {
-        for name in ["onclick", "ONCLICK", "onMouseOver", "onbegin", "onwebkitanimationend", "onmozfullscreenchange", "onerror"] {
+        for name in
+            ["onclick", "ONCLICK", "onMouseOver", "onbegin", "onwebkitanimationend", "onmozfullscreenchange", "onerror"]
+        {
             assert!(is_event_handler(name), "{name}");
         }
-        for name in ["on", "one", "only", "onboarding", "on-click", "on:click", "on1", "online-status", "data-onclick", "xonclick"] {
+        for name in [
+            "on",
+            "one",
+            "only",
+            "onboarding",
+            "on-click",
+            "on:click",
+            "on1",
+            "online-status",
+            "data-onclick",
+            "xonclick",
+        ] {
             assert!(!is_event_handler(name), "{name}");
         }
     }

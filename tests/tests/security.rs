@@ -407,7 +407,10 @@ mod html_mode {
         let engine = Engine::new();
         let e = render_html(&engine, "<p>{{ 'abc' * 2000000000 }}</p>").expect_err("string limit");
         assert!(e.to_string().contains("LimitToString"), "{e}");
-        expect_kind(render_html(&engine, "<p title=\"{{ (1..1000000000) | array.size }}\"></p>"), ErrorKind::ResourceLimit);
+        expect_kind(
+            render_html(&engine, "<p title=\"{{ (1..1000000000) | array.size }}\"></p>"),
+            ErrorKind::ResourceLimit,
+        );
         let e = render_html(&engine, "<p sb-text=\"2 ^ 100000000\"></p>").expect_err("bigint");
         assert_eq!(e.kind(), ErrorKind::Runtime, "{e}");
     }
@@ -490,12 +493,41 @@ mod html_mode {
     fn arbitrary_inputs_never_panic() {
         let engine = Engine::new();
         let samples = [
-            "<", "<<", "</", "<!", "<!--", "<?", "<![CDATA[", "<a", "<a b", "<a b=", "<a b=\"", "<a b='x' c", "<p sb-if",
-            "<p sb-if=\"\">", "<p sb-for=\"\"></p>", "<p sb-for=\"x\"></p>", "<p sb-for=\"in xs\"></p>", "<p sb-with></p>",
-            "<p sb-attr:=\"x\"></p>", "<p sb-attr:a=\"\"></p>", "{{", "}}", "<p>{{</p>", "<p title=\"{{\"></p>",
-            "<script>{{", "<script sb-raw>{{ x", "<template sb-else></template>", "<p sb-else-if=\"x\"></p>",
-            "<svg><path sb-for=\"x in xs\"/></svg>", "<br sb-text=\"x\">", "</p></p></p>", "<p data-sb-n=\"1\"></p>",
-            "<p sb-if=\"a\" data-sb-if=\"b\"></p>", "<a href=\"{{ x }}{{ y }}\"></a>", "<img srcset=\"{{ ,,, }}\">",
+            "<",
+            "<<",
+            "</",
+            "<!",
+            "<!--",
+            "<?",
+            "<![CDATA[",
+            "<a",
+            "<a b",
+            "<a b=",
+            "<a b=\"",
+            "<a b='x' c",
+            "<p sb-if",
+            "<p sb-if=\"\">",
+            "<p sb-for=\"\"></p>",
+            "<p sb-for=\"x\"></p>",
+            "<p sb-for=\"in xs\"></p>",
+            "<p sb-with></p>",
+            "<p sb-attr:=\"x\"></p>",
+            "<p sb-attr:a=\"\"></p>",
+            "{{",
+            "}}",
+            "<p>{{</p>",
+            "<p title=\"{{\"></p>",
+            "<script>{{",
+            "<script sb-raw>{{ x",
+            "<template sb-else></template>",
+            "<p sb-else-if=\"x\"></p>",
+            "<svg><path sb-for=\"x in xs\"/></svg>",
+            "<br sb-text=\"x\">",
+            "</p></p></p>",
+            "<p data-sb-n=\"1\"></p>",
+            "<p sb-if=\"a\" data-sb-if=\"b\"></p>",
+            "<a href=\"{{ x }}{{ y }}\"></a>",
+            "<img srcset=\"{{ ,,, }}\">",
         ];
         for sample in samples {
             let _ = render_html(&engine, sample);
