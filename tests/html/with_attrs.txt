@@ -1,0 +1,5 @@
+{{ with customer }}<section>
+  <h2>{{ name | html.escape }}</h2>
+  <input type="checkbox"{{ if vip }} checked=""{{ end }}>
+  <a href="/customers/{{ id | html.escape }}"{{ if nickname }} title="{{ nickname | html.escape }}"{{ end }}>{{ email | html.escape }}</a>
+</section>{{ end }}

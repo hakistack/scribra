@@ -13,7 +13,7 @@ keywords.workspace = true
 categories.workspace = true
 
 [dependencies]
-scribra = { workspace = true, features = ["serde", "stdlib", "fs"] }
+scribra = { workspace = true, features = ["serde", "stdlib", "fs", "html"] }
 scribra-syntax.workspace = true
 scribra-runtime.workspace = true
 serde = { workspace = true }

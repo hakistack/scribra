@@ -17,7 +17,7 @@ pub fn engine() -> Engine {
             max_collection_size: Some(10_000),
             ..Limits::default()
         })
-        .capabilities(Capabilities { include: true, clock: false })
+        .capabilities(Capabilities { include: true, clock: false, raw_html: true })
         .loader(MemoryLoader::new().with("partial", "{{ x = (x ?? 0) + 1 }}{{ include 'partial' }}"))
         .build()
 }

@@ -10,6 +10,7 @@
 pub mod context;
 pub mod convert;
 pub mod error;
+pub mod escape;
 pub mod function;
 mod include;
 mod interp;

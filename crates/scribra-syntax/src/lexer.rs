@@ -111,6 +111,20 @@ impl<'a> Lexer<'a> {
         }
     }
 
+    /// Creates a lexer over `text[start..]`. Token spans stay relative to
+    /// the start of `text`, so a sub-range of a document lexes with the
+    /// document's offsets. `start` is clamped to a character boundary.
+    pub fn new_at(text: &'a str, start: usize, options: LexerOptions) -> Self {
+        let mut start = start.min(text.len());
+        while !text.is_char_boundary(start) {
+            start -= 1;
+        }
+        let mut lexer = Self::new(text, options);
+        lexer.pos = start;
+        lexer.c = text[start..].chars().next().unwrap_or('\0');
+        lexer
+    }
+
     /// The source text.
     pub fn text(&self) -> &'a str {
         self.text

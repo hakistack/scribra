@@ -79,6 +79,19 @@ pub mod codes {
     pub const PARSER_DEPTH: Code = Code(1002);
     /// Input larger than the configured limit.
     pub const INPUT_TOO_LARGE: Code = Code(1003);
+    /// HTML frontend: malformed markup (unterminated tag or comment,
+    /// mismatched or missing end tag, nesting too deep). ADR 0019.
+    pub const HTML_MARKUP: Code = Code(1101);
+    /// HTML frontend: invalid directive (unknown, misplaced, missing or
+    /// unexpected value, invalid combination, duplicate attribute).
+    pub const HTML_DIRECTIVE: Code = Code(1102);
+    /// HTML frontend: a dynamic value in a context that cannot be escaped
+    /// (`script`, `style`, event handler or `style` attributes, ...).
+    pub const HTML_UNSAFE_CONTEXT: Code = Code(1103);
+    /// HTML frontend: a block statement inside `{{ }}`.
+    pub const HTML_STATEMENT: Code = Code(1104);
+    /// HTML frontend: unescaped output without the `raw_html` capability.
+    pub const HTML_RAW_DENIED: Code = Code(1105);
     /// Generic runtime error.
     pub const RUNTIME: Code = Code(2001);
     /// Unknown variable (strict mode).

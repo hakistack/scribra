@@ -171,18 +171,21 @@ pub struct Capabilities {
     pub include: bool,
     /// `date.now` may read the clock.
     pub clock: bool,
+    /// HTML templates may write unescaped markup (`sb-html`, `sb-raw`,
+    /// ADR 0019). Off by default.
+    pub raw_html: bool,
 }
 
 impl Default for Capabilities {
     fn default() -> Self {
-        Self { include: true, clock: true }
+        Self { include: true, clock: true, raw_html: false }
     }
 }
 
 impl Capabilities {
     /// No capabilities.
     pub fn none() -> Self {
-        Self { include: false, clock: false }
+        Self { include: false, clock: false, raw_html: false }
     }
 }
 

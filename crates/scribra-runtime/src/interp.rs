@@ -565,6 +565,94 @@ impl Context<'_> {
         Ok(result)
     }
 
+    /// Evaluates an HTML escaping node (ADR 0019). Values are formatted
+    /// exactly like output, then escaped for their context.
+    fn eval_escape(&mut self, escape: &EscapeExpr, span: Span) -> Result<Value> {
+        match &escape.context {
+            EscapeContext::Text | EscapeContext::Attribute => {
+                let Some(text) = self.output_text(&escape.value)? else {
+                    return Ok(Value::Null);
+                };
+                Ok(Value::from(crate::escape::html_encode(&text)))
+            }
+            EscapeContext::Raw => {
+                if !self.environment().capabilities.raw_html {
+                    return Err(RuntimeError::with_kind(
+                        crate::error::ErrorKind::Permission,
+                        span,
+                        "Unescaped HTML output (`sb-html`, `sb-raw`) requires the `raw_html` capability.",
+                    ));
+                }
+                Ok(self.output_text(&escape.value)?.map_or(Value::Null, Value::from))
+            }
+            EscapeContext::Url(policy) => {
+                // Template text is trusted and kept verbatim; dynamic parts
+                // are HTML-encoded. The scheme check sees the value as the
+                // browser will: references in template text decoded,
+                // dynamic parts raw.
+                let parts: &[Expr] = match &escape.value.kind {
+                    ExprKind::Array(parts) => parts,
+                    _ => std::slice::from_ref(&escape.value),
+                };
+                let (mut checked, mut output) = (String::new(), String::new());
+                for part in parts {
+                    match &part.kind {
+                        ExprKind::Literal(Literal::String(text, _)) => {
+                            checked.push_str(&crate::escape::decode_for_url_check(text));
+                            output.push_str(text);
+                        }
+                        _ => {
+                            let inner = match &part.kind {
+                                ExprKind::Escape(e) => &e.value,
+                                _ => part,
+                            };
+                            let text = self.output_text(inner)?.unwrap_or_default();
+                            checked.push_str(&text);
+                            output.push_str(&crate::escape::html_encode(&text));
+                        }
+                    }
+                }
+                if !crate::escape::url_allowed(&checked, policy.srcset, &policy.schemes) {
+                    return Ok(Value::from(crate::escape::BLOCKED_URL));
+                }
+                Ok(Value::from(output))
+            }
+            EscapeContext::OptionalAttribute { name, url } => {
+                let value = self.eval(&escape.value, false)?;
+                if value.is_null() || matches!(value, Value::Bool(false)) {
+                    return Ok(Value::Null);
+                }
+                if matches!(value, Value::Bool(true)) {
+                    return Ok(Value::from(format!(" {name}=\"\"")));
+                }
+                let mut text = self.value_text(&value)?;
+                if let Some(policy) = url
+                    && !crate::escape::url_allowed(&text, policy.srcset, &policy.schemes)
+                {
+                    text = crate::escape::BLOCKED_URL.to_string();
+                }
+                Ok(Value::from(format!(" {name}=\"{}\"", crate::escape::html_encode(&text))))
+            }
+        }
+    }
+
+    /// Evaluates `expr` and formats it like output (`None` when nothing
+    /// would be written).
+    fn output_text(&mut self, expr: &Expr) -> Result<Option<String>> {
+        let value = self.eval(expr, false)?;
+        if value.is_null_or_empty_object() {
+            return Ok(None);
+        }
+        self.value_text(&value).map(Some)
+    }
+
+    fn value_text(&mut self, value: &Value) -> Result<String> {
+        Ok(match value {
+            Value::String(s) => s.to_string(),
+            other => self.to_string(other)?.unwrap_or_default(),
+        })
+    }
+
     fn eval_wrap(&mut self, s: &WrapStmt, span: Span) -> Result<Value> {
         let Some(target) = &s.target else {
             return Err(RuntimeError::new(span, "Invalid wrap statement. Target and body are required."));
@@ -707,6 +795,7 @@ impl Context<'_> {
             ExprKind::Interpolation(inner) => self.eval(inner, false),
             ExprKind::Function(decl) => Ok(Value::Function(Function::script(decl.clone()))),
             ExprKind::Error => Err(RuntimeError::new(expr.span, "Invalid expression")),
+            ExprKind::Escape(escape) => self.eval_escape(escape, expr.span),
         }
     }
 

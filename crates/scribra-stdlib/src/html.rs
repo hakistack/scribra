@@ -12,23 +12,8 @@ static STRIP: LazyLock<Option<Regex>> = LazyLock::new(|| {
         .ok()
 });
 
-/// .NET `WebUtility.HtmlEncode`.
-pub(crate) fn html_encode(text: &str) -> String {
-    let mut out = String::with_capacity(text.len() + 8);
-    for c in text.chars() {
-        match c {
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&#39;"),
-            '&' => out.push_str("&amp;"),
-            c if ('\u{a0}'..='\u{ff}').contains(&c) => out.push_str(&format!("&#{};", c as u32)),
-            c if (c as u32) > 0xFFFF => out.push_str(&format!("&#{};", c as u32)),
-            c => out.push(c),
-        }
-    }
-    out
-}
+/// .NET `WebUtility.HtmlEncode` (shared with the HTML frontend's escaping).
+pub(crate) use scribra_runtime::escape::html_encode;
 
 fn unreserved(c: char) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_' | '~')

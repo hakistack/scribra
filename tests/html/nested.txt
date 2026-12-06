@@ -1,0 +1,13 @@
+<!DOCTYPE html>
+<html>
+<body>
+  {{ total = 0 }}{{ for order in orders }}
+  <article>
+    <h3>Order {{ order.id | html.escape }}</h3>
+    <ul>{{ for line in order.lines }}{{ if line.qty > 0 }}
+      <li>{{ line.qty | html.escape }} × {{ line.name | html.escape }}</li>{{ end }}{{ end }}
+    </ul>
+  </article>{{ end }}{{ if orders.size == 0 }}
+  <p>No orders.</p>{{ end }}
+</body>
+</html>

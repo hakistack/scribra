@@ -26,6 +26,7 @@ marked as an intentional divergence say how the divergence is tested.
 | [0016](0016-numeric-and-library-choices.md) | Numeric types and supporting library choices | Accepted |
 | [0017](0017-in-house-calendar.md) | In-house calendar: `DateTime` as .NET ticks, no chrono | Accepted |
 | [0018](0018-msrv-1-88.md) | Minimum supported Rust version 1.88 | Accepted |
+| [0019](0019-html-frontend.md) | HTML frontend: attribute directives compiled to the Scribra AST | Accepted (Addendum A accepted; A5 in phase 2) |
 
 ## Intentional divergences at a glance
 

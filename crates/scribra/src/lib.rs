@@ -48,6 +48,9 @@ pub use scribra_syntax::{
     self as syntax, Diagnostic, Diagnostics, Language, ParserOptions, ScriptMode, SourceFile, Span,
 };
 
+#[cfg(feature = "html")]
+pub use scribra_html::{HtmlNode, HtmlOptions};
+
 #[cfg(feature = "fs")]
 mod fs;
 #[cfg(feature = "fs")]
@@ -251,7 +254,51 @@ impl Engine {
     /// Compiles a template with a name used in diagnostics and as the
     /// include origin.
     pub fn compile_named(&self, name: &str, source: &str) -> Result<Template> {
-        Ok(Template { engine: self.clone(), page: self.parse(name, source, ScriptMode::Template)? })
+        let page = self.parse(name, source, ScriptMode::Template)?;
+        Ok(Template {
+            engine: self.clone(),
+            page,
+            #[cfg(feature = "html")]
+            html_nodes: Arc::from([]),
+        })
+    }
+
+    /// Compiles an HTML-mode template: valid HTML with `sb-*` directives
+    /// and `{{ }}` expressions, escaped by context (ADR 0019).
+    ///
+    /// ```
+    /// # #[cfg(feature = "stdlib")] {
+    /// use scribra::{Engine, context};
+    ///
+    /// let template = Engine::new().compile_html(r#"<li sb-for="x in xs">{{ x }}</li>"#)?;
+    /// let output = template.render_value(&context! { xs: ["<b>", "&"] })?;
+    /// assert_eq!(output, "<li>&lt;b&gt;</li><li>&amp;</li>");
+    /// # }
+    /// # Ok::<(), scribra::Error>(())
+    /// ```
+    #[cfg(feature = "html")]
+    pub fn compile_html(&self, source: &str) -> Result<Template> {
+        self.compile_html_named("<input>", source, &HtmlOptions::default())
+    }
+
+    /// Compiles an HTML-mode template with explicit options.
+    #[cfg(feature = "html")]
+    pub fn compile_html_with(&self, source: &str, options: &HtmlOptions) -> Result<Template> {
+        self.compile_html_named("<input>", source, options)
+    }
+
+    /// Compiles an HTML-mode template with a name used in diagnostics.
+    ///
+    /// `sb-html` and `sb-raw` are compile errors unless the engine grants
+    /// [`Capabilities::raw_html`].
+    #[cfg(feature = "html")]
+    pub fn compile_html_named(&self, name: &str, source: &str, options: &HtmlOptions) -> Result<Template> {
+        let file = SourceFile::new(name, source);
+        let result = scribra_html::compile(&file, options, self.parser, self.env.capabilities.raw_html);
+        if result.has_errors() {
+            return Err(RuntimeError::parse(file, result.diagnostics));
+        }
+        Ok(Template { engine: self.clone(), page: Arc::new(result.page), html_nodes: Arc::from(result.nodes) })
     }
 
     /// Compiles a script (code without `{{ }}` delimiters).
@@ -316,12 +363,29 @@ fn default_engine() -> &'static Engine {
 pub struct Template {
     engine: Engine,
     page: Arc<scribra_syntax::ast::Page>,
+    #[cfg(feature = "html")]
+    html_nodes: Arc<[HtmlNode]>,
 }
 
 impl Template {
     /// Parses a template with the default engine.
     pub fn parse(source: &str) -> Result<Template> {
         default_engine().compile(source)
+    }
+
+    /// Parses an HTML-mode template with the default engine (see
+    /// [`Engine::compile_html`]).
+    #[cfg(feature = "html")]
+    pub fn parse_html(source: &str) -> Result<Template> {
+        default_engine().compile_html(source)
+    }
+
+    /// The elements of an HTML-mode template, indexed by the id that
+    /// [`HtmlOptions::node_ids`] writes as `data-sb-n`. Empty for text
+    /// templates.
+    #[cfg(feature = "html")]
+    pub fn html_nodes(&self) -> &[HtmlNode] {
+        &self.html_nodes
     }
 
     /// The parsed syntax tree.

@@ -182,6 +182,7 @@ pub fn walk_expr<V: Visitor + ?Sized>(visitor: &mut V, expr: &Expr) {
             }
         }
         ExprKind::Function(decl) => visitor.visit_function(decl),
+        ExprKind::Escape(e) => visitor.visit_expr(&e.value),
     }
 }
 

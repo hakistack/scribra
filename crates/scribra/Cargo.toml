@@ -17,11 +17,13 @@ default = ["serde", "stdlib"]
 serde = ["dep:serde", "dep:num-bigint", "scribra-runtime/serde", "scribra-syntax/serde"]
 stdlib = ["dep:scribra-stdlib"]
 fs = []
+html = ["dep:scribra-html"]
 
 [dependencies]
 scribra-syntax.workspace = true
 scribra-runtime.workspace = true
 scribra-stdlib = { workspace = true, optional = true }
+scribra-html = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
 num-bigint = { workspace = true, optional = true }
 

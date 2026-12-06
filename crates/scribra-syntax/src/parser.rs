@@ -110,6 +110,60 @@ pub fn parse(source: &SourceFile, options: ParserOptions) -> ParseResult {
     ParseResult { page: Page { source: source.clone(), body }, diagnostics: Diagnostics(diagnostics) }
 }
 
+/// Parses the byte range `span` of `source` as a document of its own.
+///
+/// Spans in the result, and diagnostic locations, are in `source`'s
+/// coordinates, so errors point at the line and column of the enclosing
+/// file. Used by frontends that embed Scriban code in another syntax (the
+/// HTML frontend, ADR 0019).
+pub fn parse_range(source: &SourceFile, options: ParserOptions, span: Span) -> ParseResult {
+    let mut parser = Parser::new_range(source, options, span);
+    let body = parser.run();
+    finish(source, parser, body)
+}
+
+/// The header of a `for` loop: `item in items offset: 1 limit: 2 reversed`.
+#[derive(Clone, Debug, Default)]
+pub struct ForHeader {
+    /// Loop variable.
+    pub variable: Option<Expr>,
+    /// Iterated expression.
+    pub iterator: Option<Expr>,
+    /// Loop options.
+    pub options: Vec<NamedArgument>,
+}
+
+/// Parses the byte range `span` of `source` as a `for` header without the
+/// `for` keyword (`item in items limit: 3`). Spans are in `source`'s
+/// coordinates (see [`parse_range`]).
+pub fn parse_for_header(source: &SourceFile, options: ParserOptions, span: Span) -> (ForHeader, Diagnostics) {
+    let options = ParserOptions { mode: ScriptMode::ScriptOnly, ..options };
+    let mut parser = Parser::new_range(source, options, span);
+    parser.in_code_section = true;
+    let start = parser.cur_start();
+    let header = match parser.parse_for_header_inner(Ctx::new(Node::For, start), start) {
+        Ok(header) => {
+            if parser.kind() != TokenKind::Eof && !parser.has_fatal_error {
+                let message = format!("Unexpected token `{}` after the loop expression", parser.cur_log());
+                parser.log_cur(message);
+            }
+            header
+        }
+        Err(Fatal) => ForHeader::default(),
+    };
+    let result = finish(source, parser, Block::default());
+    (header, result.diagnostics)
+}
+
+fn finish(source: &SourceFile, mut parser: Parser<'_>, body: Block) -> ParseResult {
+    let mut diagnostics = std::mem::take(&mut parser.messages);
+    for error in parser.lexer.take_errors() {
+        let location = Location::at(source, error.span, error.offset);
+        diagnostics.push(Diagnostic::error(codes::LEXER, Category::Lexer, error.message).with_location(location));
+    }
+    ParseResult { page: Page { source: source.clone(), body }, diagnostics: Diagnostics(diagnostics) }
+}
+
 /// Raised to abort parsing after a fatal error (depth limit).
 struct Fatal;
 
@@ -341,12 +395,29 @@ struct Parser<'a> {
     for_options: Vec<Vec<NamedArgument>>,
     interpolated_quotes: Vec<char>,
     stack_base: usize,
+    /// Parsing a sub-range: the end of input is a position in the file.
+    ranged: bool,
 }
 
 impl<'a> Parser<'a> {
     fn new(source: &'a SourceFile, options: ParserOptions) -> Self {
         let text = source.text();
         let lexer = Lexer::new(text, LexerOptions { mode: options.mode, lang: options.lang });
+        Self::with_lexer(source, text, lexer, options, false)
+    }
+
+    fn new_range(source: &'a SourceFile, options: ParserOptions, span: Span) -> Self {
+        let full = source.text();
+        let mut end = (span.end as usize).min(full.len());
+        while !full.is_char_boundary(end) {
+            end -= 1;
+        }
+        let text = &full[..end];
+        let lexer = Lexer::new_at(text, span.start as usize, LexerOptions { mode: options.mode, lang: options.lang });
+        Self::with_lexer(source, text, lexer, options, true)
+    }
+
+    fn with_lexer(source: &'a SourceFile, text: &'a str, lexer: Lexer<'a>, options: ParserOptions, ranged: bool) -> Self {
         let mut parser = Self {
             source,
             text,
@@ -368,6 +439,7 @@ impl<'a> Parser<'a> {
             for_options: Vec::new(),
             interpolated_quotes: Vec::new(),
             stack_base: crate::stack::marker(),
+            ranged,
         };
         parser.next_token();
         parser
@@ -514,7 +586,13 @@ impl<'a> Parser<'a> {
     }
 
     fn log(&mut self, loc: Loc, message: String, fatal: bool) {
-        let position = if loc.eof { Position::EOF } else { self.source.position(loc.span.start) };
+        let position = if loc.eof && !self.ranged {
+            Position::EOF
+        } else if loc.eof {
+            self.source.position(self.text.len() as u32)
+        } else {
+            self.source.position(loc.span.start)
+        };
         let location = Location { file: self.source.name_arc().clone(), span: loc.span, position };
         self.messages.push(Diagnostic::error(codes::SYNTAX, Category::Parser, message).with_location(location));
         if fatal {
@@ -1032,15 +1110,11 @@ impl<'a> Parser<'a> {
         })
     }
 
-    fn parse_for_statement(&mut self, kind: ForKind) -> PResult<Stmt> {
-        let start = self.cur_start();
-        let ctx = Ctx::new(Node::For, start);
-        self.expect_keyword(if kind == ForKind::For { "for" } else { "tablerow" });
+    /// Parses `variable in iterator options` (after the keyword).
+    fn parse_for_header_inner(&mut self, ctx: Ctx, start: u32) -> PResult<ForHeader> {
         let variable = self.expect_and_parse_expression(ctx, false, 0, None, Mode::BasicExpression, true)?;
         let mut iterator = None;
         let mut options = Vec::new();
-        let mut body = Block::default();
-        let mut else_body = None;
         if let Some(variable) = &variable {
             if !variable.is_variable_path() {
                 let message = format!("Expecting a variable instead of `{}`", printer::expr_to_string(variable));
@@ -1058,6 +1132,19 @@ impl<'a> Parser<'a> {
             let parsed = self.expect_and_parse_expression(ctx, false, 0, None, Mode::Default, true);
             options = self.for_options.pop().unwrap_or_default();
             iterator = parsed?;
+        }
+        Ok(ForHeader { variable, iterator, options })
+    }
+
+    fn parse_for_statement(&mut self, kind: ForKind) -> PResult<Stmt> {
+        let start = self.cur_start();
+        let ctx = Ctx::new(Node::For, start);
+        self.expect_keyword(if kind == ForKind::For { "for" } else { "tablerow" });
+        let header = self.parse_for_header_inner(ctx, start)?;
+        let ForHeader { variable, iterator, options } = header;
+        let mut body = Block::default();
+        let mut else_body = None;
+        if variable.is_some() {
             if self.expect_end_of_statement() {
                 let (block, attached) = self.parse_block(ctx, Parent::For, true)?;
                 body = block;

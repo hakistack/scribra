@@ -727,4 +727,50 @@ pub enum ExprKind {
     Function(Arc<FunctionDecl>),
     /// Placeholder produced after a syntax error.
     Error,
+    /// A value escaped for an HTML context. Only the HTML frontend
+    /// (`scribra-html`) produces it; the text parser never does (ADR 0019).
+    Escape(Box<EscapeExpr>),
+}
+
+/// An HTML escaping node (ADR 0019).
+#[derive(Clone, Debug)]
+pub struct EscapeExpr {
+    /// Where the value lands in the HTML output.
+    pub context: EscapeContext,
+    /// The escaped value. For [`EscapeContext::Url`] it is an array whose
+    /// string literals are template text (kept verbatim) and whose other
+    /// items are dynamic values.
+    pub value: Expr,
+}
+
+/// The HTML context of an escaped value.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EscapeContext {
+    /// Element text: HTML-encoded like `html.escape`.
+    Text,
+    /// Part of a double-quoted attribute value: HTML-encoded.
+    Attribute,
+    /// A whole URL attribute value made of template text and dynamic parts:
+    /// the scheme is checked, then dynamic parts are HTML-encoded.
+    Url(UrlPolicy),
+    /// Unescaped markup (`sb-html`, `sb-raw`); requires the `raw_html`
+    /// capability.
+    Raw,
+    /// A computed attribute (`sb-attr:name`): omitted for `null` and
+    /// `false`, ` name=""` for `true`, otherwise ` name="<escaped>"`.
+    OptionalAttribute {
+        /// Attribute name as written in the output.
+        name: Arc<str>,
+        /// URL check, for URL attributes.
+        url: Option<UrlPolicy>,
+    },
+}
+
+/// How a URL attribute value is checked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UrlPolicy {
+    /// `srcset`: every comma-separated candidate URL is checked.
+    pub srcset: bool,
+    /// Allowed schemes, lowercase. Relative URLs are always allowed.
+    pub schemes: Arc<[Arc<str>]>,
 }

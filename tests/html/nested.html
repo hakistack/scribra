@@ -1,0 +1,13 @@
+<!DOCTYPE html>
+<html>
+<body>
+  {{ total = 0 }}
+  <article sb-for="order in orders">
+    <h3>Order {{ order.id }}</h3>
+    <ul>
+      <li sb-for="line in order.lines" sb-if="line.qty > 0">{{ line.qty }} × {{ line.name }}</li>
+    </ul>
+  </article>
+  <p sb-if="orders.size == 0">No orders.</p>
+</body>
+</html>

@@ -4,6 +4,7 @@ members = [
     "crates/scribra-syntax",
     "crates/scribra-runtime",
     "crates/scribra-stdlib",
+    "crates/scribra-html",
     "crates/scribra",
     "tests",
 ]
@@ -11,6 +12,7 @@ default-members = [
     "crates/scribra-syntax",
     "crates/scribra-runtime",
     "crates/scribra-stdlib",
+    "crates/scribra-html",
     "crates/scribra",
 ]
 
@@ -29,6 +31,7 @@ categories = ["template-engine", "text-processing"]
 scribra-syntax = { path = "crates/scribra-syntax", version = "0.1.0" }
 scribra-runtime = { path = "crates/scribra-runtime", version = "0.1.0" }
 scribra-stdlib = { path = "crates/scribra-stdlib", version = "0.1.0" }
+scribra-html = { path = "crates/scribra-html", version = "0.1.0" }
 scribra = { path = "crates/scribra", version = "0.1.0" }
 
 indexmap = "2.14"

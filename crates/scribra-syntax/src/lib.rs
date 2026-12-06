@@ -30,5 +30,5 @@ pub mod visit;
 
 pub use diagnostics::{Category, Code, Diagnostic, Diagnostics, Location, Severity};
 pub use lexer::{Language, LexerOptions, ScriptMode};
-pub use parser::{ParseResult, ParserOptions, parse};
+pub use parser::{ForHeader, ParseResult, ParserOptions, parse, parse_for_header, parse_range};
 pub use span::{Position, SourceFile, Span};

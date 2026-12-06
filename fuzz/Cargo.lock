@@ -502,6 +502,7 @@ name = "scribra"
 version = "0.1.0"
 dependencies = [
  "num-bigint",
+ "scribra-html",
  "scribra-runtime",
  "scribra-stdlib",
  "scribra-syntax",
@@ -514,6 +515,13 @@ version = "0.0.0"
 dependencies = [
  "libfuzzer-sys",
  "scribra",
+ "scribra-syntax",
+]
+
+[[package]]
+name = "scribra-html"
+version = "0.1.0"
+dependencies = [
  "scribra-syntax",
 ]
 

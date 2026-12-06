@@ -1,0 +1,5 @@
+<div>
+  <p sb-if="status == 'paid'">Paid</p>
+  <p sb-else-if="status == 'draft'">Draft: {{ note }}</p>
+  <p sb-else>Unknown</p>
+</div>

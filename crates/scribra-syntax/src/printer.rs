@@ -60,6 +60,7 @@ pub fn expr_type_name(expr: &Expr) -> &'static str {
         ExprKind::Interpolation(_) => "interpolated string expression",
         ExprKind::Function(_) => "ScriptAnonymousFunction",
         ExprKind::Error => "unknown",
+        ExprKind::Escape(_) => "html escape expression",
     }
 }
 
@@ -93,6 +94,16 @@ impl Printer {
 
     fn expr(&mut self, expr: &Expr) {
         match &expr.kind {
+            // Not Scriban syntax: printed as the equivalent filter for
+            // debugging (ADR 0019).
+            ExprKind::Escape(escape) => {
+                self.expr(&escape.value);
+                self.write(match escape.context {
+                    EscapeContext::Raw => " | html.raw",
+                    EscapeContext::Url(_) | EscapeContext::OptionalAttribute { url: Some(_), .. } => " | html.url",
+                    _ => " | html.escape",
+                });
+            }
             ExprKind::Literal(literal) => self.literal(literal),
             ExprKind::Variable(variable) => self.write(&variable.display_name()),
             ExprKind::This => self.write("this"),

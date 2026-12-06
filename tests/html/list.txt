@@ -1,0 +1,4 @@
+<ul class="items">{{ for item in items }}
+  <li class="{{ item.kind | html.escape }}">{{ item.name | html.escape }}</li>{{ else }}
+  <li>No items</li>{{ end }}
+</ul>

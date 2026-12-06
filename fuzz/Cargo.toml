@@ -9,7 +9,7 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
-scribra = { path = "../crates/scribra", features = ["serde", "stdlib"] }
+scribra = { path = "../crates/scribra", features = ["serde", "stdlib", "html"] }
 scribra-syntax = { path = "../crates/scribra-syntax" }
 
 # Not part of the main workspace: fuzzing needs nightly and cargo-fuzz.
@@ -46,6 +46,13 @@ bench = false
 [[bin]]
 name = "expression_eval"
 path = "fuzz_targets/expression_eval.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "html_compile"
+path = "fuzz_targets/html_compile.rs"
 test = false
 doc = false
 bench = false

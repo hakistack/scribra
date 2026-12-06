@@ -1,0 +1,4 @@
+[
+  {"items": [{"name": "<script>alert(1)</script>", "kind": "a\" onclick=\"x"}, {"name": "Tom & Jerry ©", "kind": "b'c"}]},
+  {"items": []}
+]

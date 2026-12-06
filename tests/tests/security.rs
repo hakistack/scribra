@@ -384,3 +384,121 @@ fn arbitrary_inputs_never_panic() {
         let _ = render(&engine, sample);
     }
 }
+
+/// The same hostile cases in HTML mode (ADR 0019). Statements cannot be
+/// written inside `{{ }}` there, so loops come from `sb-for` and
+/// recursion from includes; everything else is shared with text mode.
+mod html_mode {
+    use super::*;
+
+    fn render_html(engine: &Engine, source: &str) -> scribra::Result<String> {
+        engine.compile_html(source)?.render(&Value::Null)
+    }
+
+    #[test]
+    fn nested_loops_share_the_cumulative_budget() {
+        let source = r#"<p sb-for="i in 1..100"><b sb-for="j in 1..100">x</b></p>"#;
+        let e = expect_kind(render_html(&Engine::new(), source), ErrorKind::ResourceLimit);
+        assert!(e.to_string().contains("iteration limit"), "{e}");
+    }
+
+    #[test]
+    fn expression_limits_apply() {
+        let engine = Engine::new();
+        let e = render_html(&engine, "<p>{{ 'abc' * 2000000000 }}</p>").expect_err("string limit");
+        assert!(e.to_string().contains("LimitToString"), "{e}");
+        expect_kind(render_html(&engine, "<p title=\"{{ (1..1000000000) | array.size }}\"></p>"), ErrorKind::ResourceLimit);
+        let e = render_html(&engine, "<p sb-text=\"2 ^ 100000000\"></p>").expect_err("bigint");
+        assert_eq!(e.kind(), ErrorKind::Runtime, "{e}");
+    }
+
+    #[test]
+    fn loops_over_huge_ranges_visit_only_their_window() {
+        let engine = Engine::builder().limits(Limits::unlimited()).build();
+        let started = Instant::now();
+        let out = render_html(&engine, r#"<i sb-for="i in (1..100000000000000000000) reversed limit: 2">{{ i }}</i>"#)
+            .expect("lazy loop");
+        assert_eq!(out, "<i>100000000000000000000</i><i>99999999999999999999</i>");
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn timeouts_cancellation_and_output_limits_stop_renders() {
+        let limits = Limits { timeout: Some(Duration::from_millis(100)), ..Limits::unlimited() };
+        let engine = Engine::builder().limits(limits).build();
+        let started = Instant::now();
+        expect_kind(render_html(&engine, "<p>{{ 0..100000000000000000000 }}</p>"), ErrorKind::Timeout);
+        expect_kind(render_html(&engine, r#"<b sb-for="i in 1..100000000000">x</b>"#), ErrorKind::Timeout);
+        assert!(started.elapsed() < Duration::from_secs(5));
+
+        let engine = Engine::builder().limits(Limits { loop_limit: 0, ..Limits::default() }).build();
+        let template = engine.compile_html(r#"<b sb-for="i in 1..100000000000">x</b>"#).expect("compile");
+        let token = CancellationToken::new();
+        let canceller = token.clone();
+        let handle = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(30));
+            canceller.cancel();
+        });
+        let mut out = String::new();
+        let e = template.render_to_output(&Value::Null, &mut out, Some(token)).expect_err("cancelled");
+        assert_eq!(e.kind(), ErrorKind::Cancelled, "{e}");
+        handle.join().expect("canceller");
+
+        let engine = Engine::builder()
+            .limits(Limits { output_limit: Some(100), output_limit_throws: true, ..Limits::default() })
+            .build();
+        expect_kind(render_html(&engine, r#"<b sb-for="i in 1..500">xxxxxxxxxx</b>"#), ErrorKind::ResourceLimit);
+    }
+
+    #[test]
+    fn include_recursion_is_bounded_and_needs_a_loader() {
+        let engine = Engine::builder().loader(MemoryLoader::new().with("loop", "{{ include 'loop' }}")).build();
+        let e = render_html(&engine, "<p>{{ include 'loop' }}</p>").expect_err("include depth");
+        assert_eq!(e.kind(), ErrorKind::ResourceLimit, "{e}");
+        let e = render_html(&Engine::new(), "<p>{{ include 'x' }}</p>").expect_err("no loader");
+        assert!(matches!(e.kind(), ErrorKind::Permission | ErrorKind::Runtime), "{e}");
+        // An included template's output is escaped like any value.
+        let engine = Engine::builder().loader(MemoryLoader::new().with("x", "<b>{{ 1 }}</b>")).build();
+        assert_eq!(render_html(&engine, "<p>{{ include 'x' }}</p>").expect("include"), "<p>&lt;b&gt;1&lt;/b&gt;</p>");
+    }
+
+    #[test]
+    fn deep_markup_is_an_error_and_small_stacks_survive() {
+        let started = Instant::now();
+        let e = Engine::new().compile_html(&"<div>".repeat(100_000)).expect_err("depth");
+        assert_eq!(e.kind(), ErrorKind::Parse);
+        let e = Engine::new().compile_html(&"<p sb-iff=\"\">x</p>".repeat(100_000)).expect_err("errors");
+        assert_eq!(e.diagnostics().map(|d| d.len()), Some(100));
+        assert!(started.elapsed() < Duration::from_secs(5), "took {:?}", started.elapsed());
+        if !scribra::syntax::stack::CAN_GROW {
+            return;
+        }
+        let handle = std::thread::Builder::new()
+            .stack_size(128 * 1024)
+            .spawn(|| {
+                let source = r#"<b sb-if="true">"#.repeat(200) + &"</b>".repeat(200);
+                let out = Engine::new().compile_html(&source).expect("nested").render(&Value::Null).expect("render");
+                assert_eq!(out.len(), "<b>".len() * 200 + "</b>".len() * 200);
+                let e = Engine::new().compile_html(&"<div>".repeat(100_000)).expect_err("depth");
+                assert_eq!(e.kind(), ErrorKind::Parse);
+            })
+            .expect("spawn");
+        handle.join().expect("no stack overflow");
+    }
+
+    #[test]
+    fn arbitrary_inputs_never_panic() {
+        let engine = Engine::new();
+        let samples = [
+            "<", "<<", "</", "<!", "<!--", "<?", "<![CDATA[", "<a", "<a b", "<a b=", "<a b=\"", "<a b='x' c", "<p sb-if",
+            "<p sb-if=\"\">", "<p sb-for=\"\"></p>", "<p sb-for=\"x\"></p>", "<p sb-for=\"in xs\"></p>", "<p sb-with></p>",
+            "<p sb-attr:=\"x\"></p>", "<p sb-attr:a=\"\"></p>", "{{", "}}", "<p>{{</p>", "<p title=\"{{\"></p>",
+            "<script>{{", "<script sb-raw>{{ x", "<template sb-else></template>", "<p sb-else-if=\"x\"></p>",
+            "<svg><path sb-for=\"x in xs\"/></svg>", "<br sb-text=\"x\">", "</p></p></p>", "<p data-sb-n=\"1\"></p>",
+            "<p sb-if=\"a\" data-sb-if=\"b\"></p>", "<a href=\"{{ x }}{{ y }}\"></a>", "<img srcset=\"{{ ,,, }}\">",
+        ];
+        for sample in samples {
+            let _ = render_html(&engine, sample);
+        }
+    }
+}

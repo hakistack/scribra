@@ -1,0 +1,5 @@
+<div>{{ if status == 'paid' }}
+  <p>Paid</p>{{ else if status == 'draft' }}
+  <p>Draft: {{ note | html.escape }}</p>{{ else }}
+  <p>Unknown</p>{{ end }}
+</div>

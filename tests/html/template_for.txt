@@ -1,0 +1,3 @@
+<table>{{ for row in rows offset: 1 limit: 2 }}
+  {{ if row.show }}<tr><td>{{ for.index | html.escape }}</td><td>{{ row.v | html.escape }}</td></tr>{{ end }}{{ end }}
+</table>

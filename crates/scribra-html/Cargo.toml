@@ -1,0 +1,22 @@
+[package]
+name = "scribra-html"
+description = "HTML frontend for Scribra: valid-HTML templates with attribute directives and context-aware escaping"
+readme = "../../README.md"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+scribra-syntax.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

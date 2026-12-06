@@ -820,11 +820,20 @@ version = "0.1.0"
 dependencies = [
  "criterion",
  "num-bigint",
+ "scribra-html",
  "scribra-runtime",
  "scribra-stdlib",
  "scribra-syntax",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "scribra-html"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "scribra-syntax",
 ]
 
 [[package]]

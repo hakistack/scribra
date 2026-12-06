@@ -1,0 +1,4 @@
+[
+  {"customer": {"name": "Ada <Lovelace>", "vip": true, "id": 7, "nickname": "\"ada\"", "email": "ada@example.test"}},
+  {"customer": {"name": "Bob", "vip": false, "id": "x&y", "nickname": null, "email": "b@example.test"}}
+]
