@@ -1,164 +1,307 @@
-<img src="assets/scribra-logo.png" alt="Scribra logo" width="72" height="72" align="left">
+<div align="center">
 
-# scribra
+<img src="assets/scribra-logo.png" alt="Scribra logo" width="120" height="120">
 
-**Native Rust Template & Scripting Engine**
+# Scribra
 
-<br clear="left">
+**A native Rust template & scripting engine,<br>verified against [Scriban](https://github.com/scriban/scriban).**
+
+[![CI](https://github.com/hakistack/scribra/actions/workflows/ci.yml/badge.svg)](https://github.com/hakistack/scribra/actions/workflows/ci.yml)
+[![License: BSD-2-Clause](https://img.shields.io/badge/license-BSD--2--Clause-blue.svg)](LICENSE)
+[![MSRV 1.88](https://img.shields.io/badge/MSRV-1.88-orange.svg)](Cargo.toml)
+[![Scriban 7.6.1](https://img.shields.io/badge/Scriban-7.6.1-purple.svg)](docs/compatibility-report.md)
+[![unsafe forbidden](https://img.shields.io/badge/unsafe-forbidden-success.svg)](docs/security-model.md)
+
+[Quick start](#quick-start) ·
+[HTML mode](#html-mode) ·
+[Safety](#safe-for-untrusted-templates) ·
+[Compatibility](#compatibility) ·
+[Docs](#documentation)
+
+</div>
 
 ---
 
-Scribra is a fast, safe, embeddable engine for templates and scripts. It is
-written from scratch in Rust and uses [Scriban 7.6.1](https://github.com/scriban/scriban)
-as its language compatibility reference.
-
-`Rust Native` · [`Open Source`](LICENSE) · `Embeddable` · [`Sandboxed`](docs/security-model.md)
+Scribra renders templates, runs scripts and evaluates expressions inside
+your Rust program. It is written from scratch in Rust and speaks the
+[Scriban 7.6.1](https://github.com/scriban/scriban) language, checked
+against the real engine on more than 20,000 cases. It is built to run
+templates you did not write.
 
 ```rust
 use scribra::{Template, context};
 
-let template = Template::parse("Hello {{ name | string.upcase }}!")?;
-assert_eq!(template.render(&context! { name: "world" })?, "Hello WORLD!");
-# Ok::<(), scribra::Error>(())
+fn main() -> scribra::Result<()> {
+    let template = Template::parse("Hello {{ name | string.upcase }}!")?;
+    assert_eq!(template.render(&context! { name: "world" })?, "Hello WORLD!");
+    Ok(())
+}
 ```
 
-- **Verified compatibility.** Scribra is an independent implementation, with
-  Scriban as its behavioral reference. Compatibility is checked automatically
-  against the upstream test fixtures, the builtin documentation examples and
-  more than 20,000 differential cases recorded from the real engine. See the
-  [compatibility report](docs/compatibility-report.md) for the current numbers.
-- **Safe for untrusted templates.** It has no `unsafe` code, never panics on
-  bad input, and has loop, recursion, output, string, collection, instruction
-  and include budgets. It also supports timeouts, cancellation, capabilities,
-  and native stack protection on any thread. See the
-  [security model](docs/security-model.md).
-- **Rust-native API.** It provides `serde` models, typed host functions,
-  `Send + Sync` compiled templates, scripts and expressions, and streaming
-  output.
+<table>
+<tr>
+<td width="33%" valign="top">
 
-## Status
+### 🧪 Verified
+Every supported upstream fixture passes, as does every builtin
+documentation example. Byte-for-byte diffs against Scriban run in CI.
 
-Pre-1.0. The Scriban language (template, script and expression modes) and the
-eight builtin namespaces (`array`, `date`, `html`, `math`, `object`, `regex`,
-`string` and `timespan`) are implemented.
+</td>
+<td width="33%" valign="top">
 
-An optional [HTML mode](docs/html-mode.md) (feature `html`) compiles valid
-HTML with `sb-*` attribute directives and escapes every value for its
-context. The `scribra` command line (`crates/scribra-cli`) checks templates
-and generates editor data.
+### 🛡️ Sandboxed
+No `unsafe`, no panics on bad input, budgets for every resource,
+timeouts, cancellation and capabilities. Untrusted templates are the
+normal case.
 
-Not yet available:
-- the Liquid frontend
-- a bytecode VM
-- async rendering
-- an LSP and WASM bindings
+</td>
+<td width="33%" valign="top">
 
-See [implementation status](docs/implementation-status.md) and the
-[roadmap](docs/implementation-roadmap.md).
+### 🦀 Rust-native
+`serde` models, typed host functions, `Send + Sync` compiled templates,
+streaming output, and `evaluate_as::<T>()`.
 
-| Verified against Scriban 7.6.1 | Result |
-|---|---|
-| Upstream fixtures (supported categories) | 149 / 149 |
-| Builtin documentation examples | 117 / 117 |
-| Differential cases, byte-identical | 20,722 / 20,916 (the rest are [documented divergences](docs/compatibility-matrix.md)) |
+</td>
+</tr>
+<tr>
+<td width="33%" valign="top">
 
-The Liquid fixtures (18) and the .NET AST-visualizer fixtures (2) are not run.
+### 🌐 HTML mode
+Templates that are valid HTML, with `sb-*` directives and escaping that
+knows whether a value lands in text, an attribute or a URL.
 
-## Usage
+</td>
+<td width="33%" valign="top">
+
+### 🧰 CLI and editors
+`scribra check` for CI, and completion and hover in VS Code and
+JetBrains IDEs, without an extension.
+
+</td>
+<td width="33%" valign="top">
+
+### 📜 Scripts, not only text
+Template, script and expression modes, plus eight builtin namespaces:
+`array`, `date`, `html`, `math`, `object`, `regex`, `string` and
+`timespan`.
+
+</td>
+</tr>
+</table>
+
+## Quick start
 
 ```toml
 [dependencies]
 scribra = "0.1"
 ```
 
-Features:
-- `serde` (default): render any `Serialize` model and use `evaluate_as::<T>()`.
-- `stdlib` (default): the builtin functions.
-- `fs`: `FileSystemLoader` for `include`.
-- `html`: [HTML mode](docs/html-mode.md): `Template::parse_html`,
-  `Engine::compile_html`.
+### Configure an engine and add host functions
 
-### HTML templates
+```rust
+use scribra::{Engine, Limits, MemoryLoader, context};
+
+fn main() -> scribra::Result<()> {
+    let engine = Engine::builder()
+        .limits(Limits { loop_limit: 10_000, ..Limits::default() })
+        .function("double", |x: i64| x * 2)
+        .loader(MemoryLoader::new().with("header", "<h1>{{ title }}</h1>"))
+        .build();
+
+    let template = engine.compile("{{ include 'header' }}{{ double 21 }}")?;
+    assert_eq!(template.render(&context! { title: "Hi" })?, "<h1>Hi</h1>42");
+    Ok(())
+}
+```
+
+### Evaluate expressions as business rules
+
+```rust
+use scribra::{Engine, context};
+
+fn main() -> scribra::Result<()> {
+    let rule = Engine::new().compile_expression("order.total > 100")?;
+    let free_shipping: bool = rule.evaluate_as(&context! { order: { total: 150 } })?;
+    assert!(free_shipping);
+    Ok(())
+}
+```
+
+There are more examples in [`crates/scribra/examples`](crates/scribra/examples):
+`basic`, `serde`, `engine`, `expression`, `script`, `host_function` and
+`render`. To run one:
+
+```sh
+cargo run -p scribra --example basic
+```
+
+### Feature flags
+
+| Feature | Default | What it adds |
+|---|:---:|---|
+| `serde` | ✅ | Render any `Serialize` model, and `evaluate_as::<T>()` |
+| `stdlib` | ✅ | The builtin functions |
+| `fs` | | `FileSystemLoader` for `include`, limited to explicit roots |
+| `html` | | [HTML mode](docs/html-mode.md): `Template::parse_html`, `Engine::compile_html` |
+
+## HTML mode
+
+With the `html` feature, a template is plain HTML. Browsers, visual
+editors and any code editor can open it. Control flow lives in
+attributes:
 
 ```html
 <ul>
   <li sb-for="item in items" sb-attr:class="item.kind">
-    <a href="/items/{{ item.id }}">{{ item.name }}</a>
+    <a href="{{ item.url }}">{{ item.name }}</a>
   </li>
   <li sb-else>No items</li>
 </ul>
 ```
 
-The template is plain HTML, so any editor or browser opens it. Values are
-escaped by context: text, attributes, and URLs (`javascript:` and other
-schemes outside an allowlist are blocked). Dynamic values in `<script>`,
-`<style>`, event handlers and `style=` are compile errors. See
-[docs/html-mode.md](docs/html-mode.md).
+Every value is escaped for the place where it lands. Here the model is
+`Docs` with an `https` link, followed by an item that tries a script
+injection:
 
-**Editors, without extensions.** Run
-`scribra gen-editor-data --out .editor`, then:
-- **VS Code:** in `.vscode/settings.json`, set
-  `"html.customData": ["./.editor/scribra.html-data.json"]`.
-- **JetBrains:** in a `package.json` at the project root, set
-  `"web-types": "./.editor/web-types.json"`. This is verified in RustRover
-  2026.3. Without it, `data-sb-*` attributes still work.
-
-**CI.** `scribra check templates/` reports
-`file:line:column: error[SBRnnnn]: message`, and `--format json` gives the
-same as JSON. The exit status is non-zero when there are errors.
-
-### An engine with configuration and host functions
-
-```rust
-use scribra::{Engine, Limits, MemoryLoader, context};
-
-let engine = Engine::builder()
-    .limits(Limits { loop_limit: 10_000, ..Limits::default() })
-    .function("double", |x: i64| x * 2)
-    .loader(MemoryLoader::new().with("header", "<h1>{{ title }}</h1>"))
-    .build();
-
-let template = engine.compile("{{ include 'header' }}{{ double 21 }}")?;
-assert_eq!(template.render(&context! { title: "Hi" })?, "<h1>Hi</h1>42");
-# Ok::<(), scribra::Error>(())
+```html
+<ul>
+  <li class="link">
+    <a href="https://example.com/docs">Docs</a>
+  </li>
+  <li class="evil">
+    <a href="about:invalid#sb-blocked">&lt;script&gt;alert(1)&lt;/script&gt;</a>
+  </li>
+</ul>
 ```
 
-### Scripts and expressions
+- **Text and attributes** are HTML-escaped.
+- **URLs** must use an allowed scheme (`http`, `https`, `mailto` and `tel`
+  by default). Anything else, such as `javascript:`, is replaced with
+  `about:invalid#sb-blocked`.
+- **Places that escaping cannot make safe** reject `{{ }}` at compile
+  time. These are `<script>`, `<style>`, event handlers, `style=`,
+  `srcdoc` and SVG animation values.
+- **The model cannot turn escaping off.** Escaping is compiled into the
+  template, not a function a model key could shadow.
 
-```rust
-use scribra::{Engine, context};
+The directives are `sb-for`, `sb-if`, `sb-else-if`, `sb-else`, `sb-with`,
+`sb-text`, `sb-html`, `sb-raw` and `sb-attr:NAME`. Each one can also be
+written `data-sb-*`, which is valid HTML for every validator. The full
+guide is in [docs/html-mode.md](docs/html-mode.md).
 
-let engine = Engine::new();
-let rule = engine.compile_expression("order.total > 100")?;
-let free_shipping: bool = rule.evaluate_as(&context! { order: { total: 150 } })?;
-assert!(free_shipping);
-# Ok::<(), scribra::Error>(())
+### Check templates in CI
+
+```console
+$ scribra check templates/
+templates/shop.html:4:18: error[SBR1103]: The attribute `onclick` is an event handler, which holds script, which escaping cannot make safe; `{{ }}` is not allowed in it
+1 file checked: 1 error, 0 warnings
 ```
 
-More examples are in [`crates/scribra/examples`](crates/scribra/examples):
-`basic`, `serde`, `engine`, `expression`, `script` and `host_function`. Run
-one with `cargo run -p scribra --example basic`.
+- `--format json` prints one versioned JSON document.
+- The exit status is non-zero when there are errors.
+- Install the command with `cargo install --path crates/scribra-cli`.
+
+### Editor support, without extensions
+
+```sh
+scribra gen-editor-data --out .editor
+```
+
+| Editor | Setup |
+|---|---|
+| **VS Code** | In `.vscode/settings.json`: `"html.customData": ["./.editor/scribra.html-data.json"]` |
+| **JetBrains IDEs** | In a `package.json` at the project root: `"web-types": "./.editor/web-types.json"` |
+
+The JetBrains setup was verified in RustRover 2026.3. The `data-sb-*`
+spelling works in any editor with no setup at all.
+
+## Safe for untrusted templates
+
+Scribra assumes a template may be hostile. It offers:
+
+- **No ambient I/O.** The standard library has no filesystem,
+  environment, network or process access. `include` only reaches the
+  loader you configure, and `Capabilities::none()` also turns off
+  `include` and the clock.
+- **Budgets for everything.** You can cap loops, recursion, output size,
+  string size, collection size, instructions and includes.
+  `Limits::strict()` turns every cap on, with defaults sized for hostile
+  input.
+- **Control over time.** Renders can have a timeout, can be cancelled, and
+  get native stack protection on any thread.
+- **Structured errors, not panics.** Errors come back as diagnostics with
+  a code (`SBRnnnn`), a category and a source location. The parser,
+  renderer and HTML compiler are fuzzed.
+
+Read the [security model](docs/security-model.md) before you expose
+Scribra to user input. Host functions you register are trusted code.
+
+## Compatibility
+
+Scribra is an independent implementation. It uses Scriban 7.6.1 as its
+behavioral reference, and every number below comes from an automated run.
+
+| Verified against Scriban 7.6.1 | Result |
+|---|---:|
+| Upstream test fixtures (supported categories) | **149 / 149** |
+| Builtin documentation examples | **117 / 117** |
+| Differential cases with byte-identical output | **20,722 / 20,916** (99.07%) |
+
+The remaining differential cases are
+[documented divergences](docs/compatibility-matrix.md). The Liquid fixtures
+(18) and the .NET AST-visualizer fixtures (2) are not run. The details are
+in the [compatibility report](docs/compatibility-report.md).
+
+## Crates
+
+| Crate | Role |
+|---|---|
+| [`scribra`](crates/scribra) | The public API: `Engine`, `Template`, `Script`, `Expression` and `context!` |
+| [`scribra-syntax`](crates/scribra-syntax) | Lexer, parser, AST and diagnostics |
+| [`scribra-runtime`](crates/scribra-runtime) | Value model, interpreter, limits and sandbox |
+| [`scribra-stdlib`](crates/scribra-stdlib) | The eight builtin namespaces |
+| [`scribra-html`](crates/scribra-html) | HTML frontend with context-aware escaping |
+| [`scribra-cli`](crates/scribra-cli) | The `scribra` command: `check` and `gen-editor-data` |
+
+## Status and roadmap
+
+Scribra is **pre-1.0**. The Scriban language is implemented in all three
+modes (template, script and expression), with its eight builtin
+namespaces.
+
+- [x] Scriban language and standard library
+- [x] HTML mode, `scribra check` and editor data
+- [ ] HTML components and model types
+- [ ] Liquid frontend
+- [ ] Bytecode VM
+- [ ] Async rendering
+- [ ] LSP and WASM bindings
+
+See the [implementation status](docs/implementation-status.md) and the
+[roadmap](docs/implementation-roadmap.md).
 
 ## Documentation
 
-- [Architecture](docs/architecture.md) and [decision records](docs/decisions/)
-- [Language specification](docs/language-specification.md) and [runtime semantics](docs/runtime-semantics.md)
-- [HTML mode](docs/html-mode.md)
-- [Security model](docs/security-model.md)
-- [Compatibility matrix](docs/compatibility-matrix.md) and [report](docs/compatibility-report.md)
-- [Performance strategy](docs/performance-strategy.md)
+| Topic | Documents |
+|---|---|
+| Design | [Architecture](docs/architecture.md), [decision records](docs/decisions/) |
+| Language | [Language specification](docs/language-specification.md), [runtime semantics](docs/runtime-semantics.md) |
+| HTML | [HTML mode guide](docs/html-mode.md) |
+| Security | [Security model](docs/security-model.md) |
+| Compatibility | [Matrix](docs/compatibility-matrix.md), [report](docs/compatibility-report.md) |
+| Performance | [Performance strategy](docs/performance-strategy.md) |
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). Security issues go through
-[SECURITY.md](SECURITY.md).
+Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md). Report
+security issues privately, as described in [SECURITY.md](SECURITY.md).
 
 ## License
 
 Scribra is licensed under the [BSD 2-Clause license](LICENSE).
 
 Scriban is Copyright (c) Alexandre Mutel and is also BSD-2-Clause. Scribra
-contains no Scriban source code. Its test fixtures and documentation examples
-are vendored, with their license and notice, under
+contains no Scriban source code. Its test fixtures and documentation
+examples are vendored, with their license and notice, under
 [`tests/compatibility/upstream`](tests/compatibility/upstream). Scribra is
 not affiliated with the Scriban project.
