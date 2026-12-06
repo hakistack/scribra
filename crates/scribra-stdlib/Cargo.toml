@@ -1,0 +1,30 @@
+[package]
+name = "scribra-stdlib"
+description = "Standard library (array, date, html, math, object, regex, string, timespan) for Scribra"
+readme = "../../README.md"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+scribra-syntax.workspace = true
+scribra-runtime.workspace = true
+indexmap.workspace = true
+num-bigint.workspace = true
+num-traits.workspace = true
+rust_decimal.workspace = true
+regex.workspace = true
+md-5.workspace = true
+sha1.workspace = true
+sha2.workspace = true
+hmac.workspace = true
+base64.workspace = true
+
+[lints]
+workspace = true

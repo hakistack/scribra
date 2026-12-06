@@ -1,0 +1,5 @@
+The files in this directory are copied verbatim from the Scriban project
+(https://github.com/scriban/scriban), Copyright (c) Alexandre Mutel.
+They are distributed under the BSD 2-Clause license reproduced in
+UPSTREAM_LICENSE. They are used only as test fixtures to verify Scribra's
+compatibility; Scribra does not include any Scriban source code.

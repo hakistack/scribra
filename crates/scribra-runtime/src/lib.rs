@@ -1,0 +1,36 @@
+//! Runtime for the Scribra template engine: the native [`Value`] model,
+//! operator semantics, the interpreter, scopes, resource limits, the
+//! host-function ABI, output sinks and template loaders.
+//!
+//! Most users should depend on the `scribra` facade crate instead.
+
+#![forbid(unsafe_code)]
+#![warn(missing_docs)]
+
+pub mod context;
+pub mod convert;
+pub mod error;
+pub mod function;
+mod include;
+mod interp;
+pub mod iter;
+pub mod limits;
+pub mod loader;
+pub mod ops;
+pub mod output;
+#[cfg(feature = "serde")]
+mod serde_impl;
+pub mod time;
+pub mod value;
+
+pub use context::{Clock, Context, DateFormatter, Environment, Flow};
+pub use error::{ErrorKind, Result, RuntimeError};
+pub use function::{Args, FromValue, Function, IntoFunction, IntoResult, ParamInfo, ParamKind, Signature, VarParams};
+pub use include::{include_function, include_join_function};
+pub use interp::{builtin_member_names, datetime_member, timespan_member};
+pub use limits::{CancellationToken, Capabilities, Limits, Options};
+pub use loader::{IncludeRequest, MemoryLoader, TemplateLoader};
+pub use output::{FmtOutput, IoOutput, Output};
+pub use scribra_syntax::Span;
+pub use time::{DateTime, TimeSpan};
+pub use value::{Array, Object, Range, ReadOnlyError, Value};

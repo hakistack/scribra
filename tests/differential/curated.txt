@@ -1,0 +1,338 @@
+=== text-plain
+Hello world
+=== text-trim-greedy
+A   {{- 1 -}}   B
+=== text-trim-nongreedy
+A
+   {{~ 1 ~}}
+   B
+=== raw-block
+{%{ {{ not code }} }%}
+=== comment
+{{ # a comment
+1 }}
+=== var-undefined
+[{{ nope }}]
+=== var-member-undefined
+[{{ nope.deep.er }}]
+=== var-index-null
+[{{ x = null; x[0] }}]
+=== numbers-int-overflow
+{{ 2147483647 + 1 }} {{ 9223372036854775807 + 1 }} {{ -2147483648 - 1 }}
+=== numbers-mul-overflow
+{{ 3037000500 * 3037000500 }}
+=== numbers-big
+{{ 123456789012345678901234567890 }} {{ 123456789012345678901234567890 + 1 }}
+=== numbers-float-format
+{{ 0.1 + 0.2 }} {{ 1.0 / 3 }} {{ 1e15 }} {{ 1e16 }} {{ 1.5e-7 }} {{ 100.0 }} {{ -0.0 }}
+=== numbers-float-special
+{{ 1.0 / 0 }} {{ -1.0 / 0 }}
+=== numbers-int-div-zero
+{{ 1 / 0 }}
+=== numbers-int-intdiv-zero
+{{ 1 // 0 }}
+=== numbers-mod-zero
+{{ 5 % 0 }}
+=== numbers-divide
+{{ 7 / 2 }} {{ 8 / 2 }} {{ 7 // 2 }} {{ -7 // 2 }} {{ -7 % 3 }} {{ 7.5 // 2 }}
+=== numbers-power
+{{ 2 ^ 10 }} {{ 2 ^ 0.5 }} {{ 2 ^ -1 }} {{ 10 ^ 20 }}
+=== numbers-shift
+{{ 1 << 3 }} {{ 256 >> 4 }} {{ 1 << 40 }} {{ -8 >> 1 }}
+=== numbers-hex-binary
+{{ 0x1F }} {{ 0b1010 }} {{ 0xFFFFFFFF }} {{ 0x7FFFFFFFFFFFFFFF }}
+=== numbers-underscore
+{{ 1_000_000 }}
+=== strings-escapes
+{{ "a\tb\n\"c\"\\" }}|{{ 'it\'s' }}|{{ `raw\n` }}
+=== strings-unicode-escape
+{{ "é\x41" }}
+=== strings-concat-number
+{{ "a" + 1 }} {{ 1 + "a" }} {{ "a" + 1.5 }} {{ "a" + true }} {{ "a" + null }}
+=== strings-multiply
+{{ "ab" * 3 }} {{ 3 * "ab" }}
+=== strings-compare
+{{ "a" < "b" }} {{ "B" < "a" }} {{ "abc" == "abc" }} {{ "10" == 10 }}
+=== strings-interpolated
+{{ x = 5; $"x={x} y={x + 1}" }}
+=== bool-format
+{{ true }} {{ false }} {{ !true }} {{ !null }} {{ !0 }}
+=== null-format
+[{{ null }}] [{{ null + 1 }}] [{{ null + "a" }}]
+=== array-format
+{{ [1, "a", true, null, 1.5, [2, 3], {b: 1}] }}
+=== object-format
+{{ {a: 1, "b c": "x", d: [1], e: {f: null}} }}
+=== range-format
+{{ 1..5 }} {{ 5..1 }} {{ 1..<5 }} {{ 1..<1 }}
+=== array-ops
+{{ [1, 2] + [3] }} {{ [1, 2] * 2 }} {{ [1, 2] == [1, 2] }}
+=== array-index
+{{ a = [1, 2, 3]; a[0] }} {{ a[-1] }} {{ a[10] }} {{ a.size }}
+=== array-assign-grow
+{{ a = []; a[3] = 1; a }}
+=== object-member
+{{ o = {a: {b: 2}}; o.a.b }} {{ o["a"]["b"] }} {{ o.size }} {{ o.empty? }}
+=== object-assign
+{{ o = {}; o.x = 1; o["y z"] = 2; o }}
+=== empty-checks
+{{ [] == empty }} {{ "" == empty }} {{ {} == empty }} {{ null == empty }} {{ 0 == empty }} {{ empty.size }}
+=== truthiness
+{{ if 0 }}0{{ end }}{{ if "" }}e{{ end }}{{ if [] }}a{{ end }}{{ if null }}n{{ else }}N{{ end }}
+=== if-else-chain
+{{ for i in 1..4 }}{{ if i == 1 }}one{{ else if i == 2 }}two{{ else }}many{{ end }},{{ end }}
+=== case-when
+{{ for v in [1, "x", 3.0, null] }}{{ case v }}{{ when 1 }}I{{ when "x", "y" }}X{{ when 3 }}T{{ else }}?{{ end }}{{ end }}
+=== for-variables
+{{ for x in [10, 20, 30] }}{{ for.index }}{{ for.rindex }}{{ for.first }}{{ for.last }}{{ for.even }}{{ for.odd }};{{ end }}
+=== for-changed
+{{ for x in [1, 1, 2, 2, 1] }}{{ for.changed }} {{ end }}
+=== for-offset-limit-reversed
+{{ for x in 1..10 offset:2 limit:3 }}{{ x }}{{ end }}|{{ for x in 1..5 reversed }}{{ x }}{{ end }}
+=== for-object
+{{ for p in {a: 1, b: 2} }}{{ p.key }}={{ p.value }};{{ end }}
+=== for-string
+{{ for c in "abc" }}[{{ c }}]{{ end }}
+=== for-break-continue
+{{ for i in 1..10 }}{{ if i == 2; continue; end }}{{ if i == 5; break; end }}{{ i }}{{ end }}
+=== for-else
+{{ for i in [] }}x{{ else }}empty{{ end }}
+=== while-loop
+{{ i = 0; while i < 5; i += 1; i; end }}
+=== loop-limit
+{{ while true; end }}
+=== tablerow
+{{ tablerow i in 1..5 cols:2 }}{{ i }}{{ end }}
+=== capture
+{{ capture x }}Hello {{ 1 + 1 }}{{ end }}[{{ x }}]
+=== func-basic
+{{ func f; ret $0 + $1; end; f 1 2 }}
+=== func-named-params
+{{ func g(a, b = 10); ret a * b; end; g 2 }} {{ g 2 3 }} {{ g(b: 5, a: 2) }}
+=== func-variadic
+{{ func v(a, b...); ret b; end; v 1 2 3 }}
+=== func-inline
+{{ h(x) = x * x; h 4 }}
+=== func-anonymous
+{{ [1, 2, 3] | array.each do; ret $0 * 10; end }}
+=== func-pointer
+{{ func f; ret $0 + 1; end; g = @f; g 41 }}
+=== func-recursion
+{{ func fact(n); if n <= 1; ret 1; end; ret n * fact(n - 1); end; fact 20 }}
+=== func-recursion-limit
+{{ func r; r; end; r }}
+=== func-args-count-error
+{{ func g(a); ret a; end; g 1 2 }}
+=== pipes
+{{ "hello" | string.upcase | string.append "!" }}
+=== pipes-args
+{{ [3, 1, 2] | array.sort | array.join "-" }}
+=== pipes-nested
+{{ x = "a" | string.append ("b" | string.upcase); x }}
+=== with
+{{ o = {}; with o; a = 1; b = 2; end; o }}
+=== readonly
+{{ x = 1; readonly x; x = 2 }}
+=== wrap
+{{ func w; "<"; $$; ">"; end; wrap w }}body{{ end }}
+=== import
+{{ o = {a: 1, b: 2}; import o; a + b }}
+=== include-basic
+{{ include "inline {{ 1 + 1 }}" }}
+=== include-args
+{{ include "{{ $1 }}-{{ $2 }}" "a" "b" }}
+=== include-null
+{{ include "null" }}
+=== include-join
+{{ include_join ["a", "b"] "," "[" "]" }}
+=== ret-top-level
+before{{ ret }}after
+=== this-and-empty
+{{ this.x = 5; x }}
+=== assign-compound
+{{ x = 10; x += 5; x -= 3; x *= 2; x /= 4; x }}
+=== increment
+{{ x = 1; x++; x }} {{ x--; x }}
+=== coalesce
+{{ null ?? "d" }} {{ "v" ?? "d" }} {{ "" ?! "e" }} {{ null ?! "e" }}
+=== logical-shortcircuit
+{{ false && nope.x }} {{ true || nope.x }} {{ 1 && 2 }} {{ null || "y" }}
+=== string-functions
+{{ "Hello World" | string.downcase }}|{{ "hello" | string.capitalize }}|{{ "a b c" | string.capitalizewords }}|{{ "  x  " | string.strip }}|{{ "abc" | string.reverse }}
+=== string-slice
+{{ "abcdef" | string.slice 1 3 }}|{{ "abcdef" | string.slice -2 }}|{{ "abcdef" | string.slice1 2 }}|{{ "abcdef" | string.truncate 4 }}|{{ "a b c d" | string.truncatewords 2 }}
+=== string-replace-split
+{{ "a,b,,c" | string.split "," }}|{{ "aaa" | string.replace "a" "bb" }}|{{ "aaa" | string.replace_first "a" "b" }}|{{ "abcabc" | string.remove "b" }}
+=== string-pad
+[{{ "x" | string.pad_left 4 }}][{{ "x" | string.pad_right 4 }}][{{ "xyz" | string.pad_left 2 }}]
+=== string-predicates
+{{ "abc" | string.contains "b" }} {{ "abc" | string.starts_with "ab" }} {{ "abc" | string.ends_with "bc" }} {{ "" | string.empty }} {{ " " | string.whitespace }}
+=== string-handle
+{{ "Hello, World! 123" | string.handleize }}
+=== string-hashes
+{{ "abc" | string.md5 }} {{ "abc" | string.sha1 }} {{ "abc" | string.sha256 }}
+=== string-base64
+{{ "héllo" | string.base64_encode }} {{ "aMOpbGxv" | string.base64_decode }}
+=== string-to-number
+{{ "42" | string.to_int }} {{ "3.25" | string.to_float }} {{ "x" | string.to_int }} {{ "12345678901" | string.to_long }}
+=== string-size-unicode
+{{ "héllo" | string.size }} {{ "😀" | string.size }}
+=== string-literal
+{{ "a\"b" | string.literal }}
+=== string-index-of
+{{ "hello" | string.index_of "l" }} {{ "hello" | string.index_of "z" }}
+=== string-escape-html
+{{ "<a href='x'>&</a>" | html.escape }}|{{ "<p>hi</p>" | html.strip }}|{{ "a\nb" | html.newline_to_br }}
+=== html-url
+{{ "a b&c/é" | html.url_encode }}|{{ "a b&c/é" | html.url_escape }}
+=== array-functions
+{{ [1, 2, 3] | array.add 4 }}|{{ [1, 2] | array.add_range [3, 4] }}|{{ [1, null, 2] | array.compact }}|{{ [1, 2] | array.concat [3] }}|{{ [1, 2, 3] | array.contains 2 }}
+=== array-functions-2
+{{ [1, 2, 3] | array.first }}|{{ [1, 2, 3] | array.last }}|{{ [1, 2, 3] | array.insert_at 1 9 }}|{{ [1, 2, 3] | array.remove_at -1 }}|{{ [1, 2, 3] | array.reverse }}|{{ [1, 1, 2] | array.uniq }}
+=== array-functions-3
+{{ [1, 2, 3, 4] | array.limit 2 }}|{{ [1, 2, 3, 4] | array.offset 2 }}|{{ [3, 1, 2] | array.sort }}|{{ [{n: 2}, {n: 1}] | array.sort "n" }}|{{ [{n: 2}, {n: 1}] | array.map "n" }}
+=== array-filter-any
+{{ [1, 2, 3, 4] | array.filter @(do; ret $0 % 2 == 0; end) }}|{{ [1, 2] | array.any @(do; ret $0 > 1; end) }}
+=== array-cycle
+{{ for i in 1..4 }}{{ array.cycle ["a", "b", "c"] }}{{ end }}
+=== array-join-mixed
+{{ [1, 2.5, "x", true, null] | array.join "," }}
+=== array-sort-mixed-error
+{{ [1, "a"] | array.sort }}
+=== math-functions
+{{ -5 | math.abs }} {{ 4.2 | math.ceil }} {{ 4.8 | math.floor }} {{ 4.5 | math.round }} {{ 5.5 | math.round }} {{ 3.14159 | math.round 2 }}
+=== math-arith
+{{ 10 | math.divided_by 4 }} {{ 10 | math.minus 3 }} {{ 10 | math.modulo 3 }} {{ 10 | math.plus 3 }} {{ 10 | math.times 3 }} {{ 10.0 | math.divided_by 4 }}
+=== math-format
+{{ 1234.5678 | math.format "0.00" }} {{ 255 | math.format "X" }} {{ 1234567 | math.format "N0" }} {{ 0.256 | math.format "P1" }}
+=== math-is-number
+{{ 1 | math.is_number }} {{ "1" | math.is_number }} {{ 1.5 | math.is_number }}
+=== object-functions
+{{ {a: 1, b: 2} | object.keys }}|{{ {a: 1, b: 2} | object.values }}|{{ {a: 1} | object.has_key "a" }}|{{ {a: 1} | object.size }}|{{ null | object.default "d" }}
+=== object-typeof
+{{ 1 | object.typeof }} {{ 1.5 | object.typeof }} {{ "s" | object.typeof }} {{ true | object.typeof }} {{ [] | object.typeof }} {{ {} | object.typeof }} {{ null | object.typeof }} {{ (1..2) | object.typeof }} {{ @string.upcase | object.typeof }}
+=== object-to-json
+{{ {a: [1, 2.5, "x\"<"], b: null, c: true} | object.to_json }}
+=== object-from-json
+{{ x = '{"a": [1, 2.5, "s"], "b": {"c": null}}' | object.from_json; x.a[1] }} {{ x.b }}
+=== object-from-json-error
+{{ "{bad" | object.from_json }}
+=== object-eval
+{{ "1 + 2" | object.eval }} {{ "x {{ 1 + 1 }}" | object.eval_template }}
+=== object-format-number
+{{ 3.14159 | object.format "0.0" }}
+=== regex-functions
+{{ "a1b22" | regex.replace "\\d+" "#" }}|{{ "a1b22" | regex.split "\\d" }}|{{ "x-y" | regex.match "(\\w)-(\\w)" }}|{{ "a.b" | regex.escape }}
+=== regex-matches
+{{ "a1 b2" | regex.matches "(\\w)(\\d)" }}
+=== timespan-functions
+{{ timespan.from_days 1.5 }} {{ timespan.from_hours 2 }} {{ (timespan.from_minutes 90).total_hours }} {{ timespan.zero }}
+=== timespan-parse
+{{ "1.02:03:04.5" | timespan.parse }}
+=== date-parse-format
+{{ d = date.parse "2024-03-05 14:07:09"; d | date.to_string "%Y/%m/%d %H:%M:%S %A %B %j %e" }}
+=== date-default-format
+{{ date.parse "2024-03-05" }}
+=== date-arith
+{{ d = date.parse "2024-01-31"; d | date.add_months 1 | date.to_string "%F" }} {{ d | date.add_days 1 | date.to_string "%F" }} {{ d.year }} {{ d.month }} {{ d.day }} {{ d.day_of_year }}
+=== date-diff
+{{ (date.parse "2024-03-05") - (date.parse "2024-03-01") }}
+=== error-parse-unclosed
+{{ if true }}x
+=== error-parse-bad-expr
+{{ 1 + }}
+=== error-unknown-function-call
+{{ nope 1 }}
+=== error-not-function
+{{ x = 1; x 2 }}
+=== error-member-on-number
+{{ x = 1; x.y = 2 }}
+=== error-readonly-builtin
+{{ string.upcase = 1 }}
+=== error-argument-type
+{{ "a" | string.pad_left "x" }}
+=== error-array-index-type
+{{ a = [1]; a["x"] }}
+=== nested-loops-scopes
+{{ for i in 1..2 }}{{ for j in 1..2 }}{{ i }}{{ j }} {{ end }}{{ end }}
+=== local-variables
+{{ func f; $x = 5; ret $x; end; f }}[{{ $x }}]
+=== function-object-params
+{{ f(a, b) = a + b; f(1, 2) }} {{ f 1 2 }}
+=== member-function-call
+{{ "abc".size }} {{ [1, 2].size }}
+=== array-of-objects-formatting
+{{ products | array.map "title" | array.join ", " }}
+=== fixture-model
+{{ page.title }} {{ user.name }} {{ product.type }} {{ products.size }}
+=== newline-handling
+a
+{{- "b" }}
+{{ "c" -}}
+d
+=== whitespace-statements
+{{ if true -}}
+  inside
+{{- end }}
+=== whitespace-nongreedy-lines
+<ul>
+  {{~ for i in 1..2 ~}}
+  <li>{{ i }}</li>
+  {{~ end ~}}
+</ul>
+=== date-format-assignment
+{{ date.format = '%Y/%m'; d = date.parse '2016/01/05' }}{{ d }}|{{ date.format }}
+=== date-format-isolated-per-render
+{{ date.parse '2016/01/05' }}
+=== loop-limit-per-outer-loop
+{{ for i in 1..600; end; for i in 1..600; end }}ok
+=== big-output-truncated
+{{ for i in 1..150 }}{{ 'x' * 10000 }}{{ end }}
+=== bigint-range-basics
+{{ x = 9223372036854775806 .. 9223372036854775809 }}{{ x }}|{{ x | object.typeof }}|{{ x.size }}|{{ x[2] }}|{{ x | array.size }}|{{ x | array.first }}|{{ x | array.last }}
+=== bigint-range-descending-exclusive
+{{ x = 9223372036854775809 ..< 9223372036854775806 }}{{ x }}|{{ for i in x }}{{ i }},{{ end }}
+=== bigint-range-for-options
+{{ for i in (9223372036854775800 .. 9223372036854775810) offset: 2 limit: 3 }}{{ i }},{{ end }}|{{ for i in (9223372036854775800 .. 9223372036854775810) reversed limit: 2 }}{{ i }},{{ end }}
+=== bigint-range-ops
+{{ x = 9223372036854775806 .. 9223372036854775808 }}{{ x + [1] }}|{{ x | array.join "-" }}|{{ x | array.reverse }}
+=== for-window-options
+{{ for i in (1..10) offset: 3 limit: 4 }}{{ i }}{{ for.index }}{{ for.rindex }}{{ for.last }}{{ for.length }},{{ end }}|{{ for i in (1..10) offset: 3 reversed limit: 2 }}{{ i }},{{ end }}|{{ for i in (1..5) offset: 9 }}{{ i }}{{ else }}none{{ end }}|{{ for i in (1..5) limit: 0 }}{{ i }}{{ end }}|{{ for i in (1..5) limit: -1 }}{{ i }}{{ end }}|{{ for i in (1..5) offset: -2 }}{{ i }}{{ end }}
+=== for-window-array-and-object
+{{ a = [1, 2, 3, 4, 5] }}{{ for x in a offset: 1 limit: 3 reversed }}{{ x }},{{ a[4] = 9 }}{{ end }}|{{ a }}|{{ for p in {a: 1, b: 2, c: 3} offset: 1 }}{{ p.key }}={{ p.value }},{{ end }}|{{ for c in "hello" reversed limit: 3 }}{{ c }}{{ end }}
+=== tablerow-window
+{{ tablerow i in (1..7) cols: 2 offset: 1 limit: 4 }}{{ i }}{{ end }}
+=== for-mutation-offset-live
+{{ a = [1, 2, 3, 4, 5] }}{{ for x in a offset: 1 }}{{ x }}{{ if x == 2; a[3] = 9; end }}{{ end }}
+=== for-mutation-limit-live
+{{ a = [1, 2, 3, 4, 5] }}{{ for x in a limit: 3 }}{{ x }}{{ if x == 1; a = a; a[1] = 7; end }}{{ end }}
+=== for-mutation-object-add
+{{ o = {a: 1, b: 2} }}{{ for p in o }}{{ p.key }}{{ o.c = 3 }}{{ end }}
+=== for-mutation-last-item
+{{ a = [1, 2, 3] }}{{ for x in a }}{{ x }}{{ if x == 3; a[0] = 5; end }}{{ end }}
+=== for-mutation-break
+{{ a = [1, 2, 3] }}{{ for x in a }}{{ x }}{{ a[0] = 5; break }}{{ end }}
+=== for-length-last
+{{ a = [1, 2, 3] }}{{ for x in a }}{{ x }}{{ for.length }}{{ for.last }}{{ end }}
+=== for-offset-last-live
+{{ a = [1, 2, 3, 4] }}{{ for x in a offset: 1 }}{{ x }}:{{ for.last }},{{ if x == 2; a[3] = 8; end }}{{ end }}
+=== for-mutation-same-value
+{{ a = [1, 2] }}{{ for x in a }}{{ x }}{{ a[0] = a[0] }}{{ end }}
+=== for-offset-grows
+{{ a = [1, 2, 3] }}{{ for x in a offset: 1 }}{{ x }}:{{ for.length }}{{ for.last }},{{ if x < 4; a[a.size] = x + 2; end }}{{ end }}
+=== for-object-replace-value
+{{ o = {a: 1, b: 2} }}{{ for p in o }}{{ p.key }}{{ o.a = 5 }}{{ end }}|{{ o.a }}
+=== for-object-take-skip
+{{ o = {a: 1, b: 2, c: 3} }}{{ for p in o limit: 1 }}{{ p.key }}{{ o.d = 4 }}{{ end }}|{{ for p in o offset: 1 }}{{ p.key }}{{ o.e = 4 }}{{ end }}
+=== for-object-take-stops
+{{ o = {a: 1, b: 2, c: 3} }}{{ for p in o limit: 2 }}{{ p.key }}{{ if p.key == 'b'; o.d = 4; end }}{{ end }}
+=== for-array-member-set
+{{ a = [1, 2] }}{{ for x in a }}{{ x }}{{ a.foo = 1 }}{{ end }}
+=== for-reversed-buffered
+{{ a = [1, 2, 3] }}{{ for x in a reversed }}{{ x }}{{ a[0] = 9 }}{{ end }}|{{ a }}
+=== for-mutation-in-function
+{{ a = [1, 2] }}{{ func f; a[0] = 3; end }}{{ for x in a }}{{ x }}{{ f }}{{ end }}
+=== tablerow-mutation
+{{ a = [1, 2] }}{{ tablerow x in a }}{{ x }}{{ a[0] = 3 }}{{ end }}
+=== bigint-to-json
+{{ [9223372036854775808] | object.to_json }}

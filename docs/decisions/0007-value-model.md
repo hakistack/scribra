@@ -1,0 +1,138 @@
+# 0007. Value model
+
+- Status: Accepted (amended 2026-12-06: lazy ranges for any bounds, collection versions)
+- Date: 2026-12-06
+
+## Context
+
+Scriban values are .NET objects:
+
+- `int`, `long`, `BigInteger`, `float`, `double` and `decimal`;
+- `string` and `char`;
+- `ScriptArray`, `ScriptObject` and `ScriptRange`;
+- lazy `IEnumerable`s;
+- `KeyValuePair` when an object is enumerated;
+- `DateTime` and `TimeSpan`.
+
+Arrays and objects have reference semantics: after `b = a; b[0] = 5`, the
+change is visible through `a`. Type names appear in output
+(`object.typeof`) and in error messages, which tests compare byte for byte.
+Values must be `Send + Sync` so hosts can share data across threads.
+
+## Decision
+
+`scribra-runtime::value::Value` is a single enum:
+
+| Variant | Purpose |
+|---|---|
+| `Null`, `Empty` | `null` and the special `empty` object |
+| `Bool` | booleans |
+| `Int(i64)` | every integer that fits in 64 bits |
+| `BigInt(Arc<BigInt>)` | integers outside `i64` (`num-bigint`) |
+| `Double`, `Float(f32)`, `Decimal` | floating and decimal numbers (`rust_decimal`) |
+| `String(Arc<str>)` | immutable strings |
+| `Array(Array)`, `Object(Object)` | `Arc<RwLock<..>>` collections with reference semantics |
+| `Range` | lazy integer range `1..10`, with `i64` or big-integer bounds |
+| `Function` | script, builtin or host function |
+| `DateTime`, `TimeSpan` | .NET-like date and duration (ADR 0013) |
+
+Key choices:
+
+- **One machine-integer variant.** `Value::type_name` reports `int` when the
+  value fits in `i32`, otherwise `long`. `Value::from_bigint` demotes to
+  `Int` when possible. `ops` fits integer results to the smallest type and
+  promotes to `BigInt` instead of overflowing (bounded by `MAX_BIGINT_BITS`).
+- **Characters are one-character strings.** Enumerating a string (`for`,
+  `array.*`, `interp.rs` and `util::enumerate`) yields `Value::String` with
+  one Rust `char` (a Unicode scalar value).
+- **Object entries are objects.** Enumerating an object as a list (for
+  example `ops::list_items`) yields `{key, value}` objects created with
+  `Context::new_object`, instead of .NET `KeyValuePair<string, object>`.
+- **Lazy sequences are eager.** Builtins that return `ScriptRange` /
+  iterators in Scriban (`array.filter`, `array.limit`, ...) build an `Array`
+  with `Array::new_iterator`, setting the `iterator` flag. `type_name`
+  reports `range`, and `ops::list_kind` applies `ScriptRange` operator
+  rules. Callbacks run in order while the result is built.
+- **Reference semantics through `Arc`.** `Array` and `Object` wrap
+  `Arc<RwLock<..>>`. No guard is held while user code runs, so a collection
+  cannot deadlock. `Value::same_reference` compares identity.
+- **Insertion order.** `Object` uses `indexmap::IndexMap`, so members
+  enumerate in insertion order like `ScriptObject`.
+- **Read-only flags.** Collections and individual members can be read-only
+  (`set_readonly`, `set_member_readonly`, `Value::freeze`). See ADR 0008.
+
+## Consequences
+
+Positive:
+- Integer arithmetic stays on `i64` with no tag juggling between int and
+  long. In the differential suite, merging the two widths changes only type
+  names in error messages, never a value.
+- `Value` is `Clone + Send + Sync`, and cloning is cheap (`Arc` bumps).
+- Eager iterators avoid lifetime and laziness complexity. No differential
+  case diverges because of them.
+
+Negative:
+- Wherever .NET distinguishes types that Scribra merges, type names differ.
+  The cases are listed in the next section.
+- Eager iterators materialize the whole result. Their size is bounded by
+  `loop_limit`, `max_collection_size` and range checks (ADR 0009).
+- One `RwLock` per collection costs some speed on single-threaded renders.
+
+## Alternatives considered
+
+- **Separate `Int(i32)` and `Long(i64)` variants.** This would reproduce
+  .NET typing, including literals such as `-2147483648`, but every
+  arithmetic path would need to track and fit two widths. Rejected for
+  simplicity, given the small, documented effect.
+- **A `Char` variant.** Rejected because a char type would leak into the
+  host API and stdlib for a difference that is visible only in edge cases.
+- **`Rc<RefCell<..>>` collections.** Faster, but not `Send`, so compiled
+  templates and model data could not be shared across threads.
+
+## Compatibility impact
+
+These are intentional divergences. Each is listed per case in
+`tests/differential/known-divergences.toml` (194 cases in total), and the
+differential test fails if a listed case starts matching (ADR 0015):
+
+- **92 cases, int/long naming.** Scriban types the literal `-2147483648` as
+  `-(2147483648L)`, a `long` whose value fits in `int`. Scribra names it
+  `int`, so error messages say `int` where Scriban says `long`. Values are
+  identical.
+- **97 cases, chars.** .NET enumerates strings as `char`. Chars format
+  without quotes inside arrays, report `object.typeof` as `number`, compare
+  ordinally and never equal a string. Scribra's one-character strings
+  differ in type names and those behaviors. Scribra also enumerates by
+  Unicode scalar value, where .NET enumerates UTF-16 code units; this
+  differs only for non-BMP characters.
+- **3 cases, `KeyValuePair`.** Type names in errors from `array.cycle`,
+  `array.first` and `array.last` over objects differ.
+- **1 case, date enum members.** `DateTime.DayOfWeek` and `DateTime.Kind`
+  print as a number and a string, not as .NET enum names (ADR 0013).
+- **1 case, BigInteger in JSON.** System.Text.Json has no `BigInteger`
+  converter, so Scriban's `object.to_json` writes a big integer as an object
+  of its public properties (`{"IsPowerOfTwo":true,...}`). Scribra writes the
+  number.
+
+## Amendment (2026-12-06): ranges and collection versions
+
+A review found that a range with big-integer bounds was built as an eager
+iterator array, with `Vec::with_capacity(size)`. With
+`Limits::unlimited()`, `{{ 0..100000000000000000000 }}` overflowed the
+capacity computation and aborted the process. Separately, `for` copied the
+whole iterated collection before applying `offset`, `limit` and `reversed`.
+
+- `Range` is now opaque and always lazy. It has two representations:
+  `i64` bounds, or a big-integer first value, length and direction. Values
+  are computed on demand (`Range::get`, `Range::iter`), and materializing
+  goes through `Context::materialize_range`, which checks the collection
+  budget, reserves at most a small buffer, polls cancellation and refuses
+  lengths no vector can hold. The differential suite confirmed that
+  big-integer ranges behave as before for every recorded case.
+- `Array` and `Object` carry a modification counter, like .NET collection
+  versions. `for` and `tablerow` read their source by index and use the
+  counter to reproduce .NET enumerator behavior: `Collection was modified`
+  when the body changes a directly enumerated collection, live reads under
+  `offset`/`limit` on arrays, and a snapshot under `reversed`. The cases are
+  verified against the oracle (`tests/differential/curated.txt`, `for-*`).
+  The old copy-everything behavior returned results where Scriban fails.

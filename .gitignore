@@ -1,0 +1,13 @@
+/target
+/fuzz/target
+/fuzz/corpus
+/fuzz/artifacts
+/fuzz/coverage
+
+# .NET oracle build output
+bin/
+obj/
+
+# Local tooling
+*.swp
+.DS_Store

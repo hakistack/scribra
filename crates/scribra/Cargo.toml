@@ -1,0 +1,63 @@
+[package]
+name = "scribra"
+description = "A safe, sandboxed, Scriban-compatible template and scripting engine written in Rust"
+readme = "../../README.md"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[features]
+default = ["serde", "stdlib"]
+serde = ["dep:serde", "dep:num-bigint", "scribra-runtime/serde", "scribra-syntax/serde"]
+stdlib = ["dep:scribra-stdlib"]
+fs = []
+
+[dependencies]
+scribra-syntax.workspace = true
+scribra-runtime.workspace = true
+scribra-stdlib = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
+num-bigint = { workspace = true, optional = true }
+
+[dev-dependencies]
+serde = { workspace = true }
+serde_json.workspace = true
+criterion.workspace = true
+
+[lints]
+workspace = true
+
+[[example]]
+name = "basic"
+required-features = ["serde", "stdlib"]
+
+[[example]]
+name = "serde"
+required-features = ["serde", "stdlib"]
+
+[[example]]
+name = "engine"
+required-features = ["serde", "stdlib"]
+
+[[example]]
+name = "expression"
+required-features = ["serde", "stdlib"]
+
+[[example]]
+name = "script"
+required-features = ["serde", "stdlib"]
+
+[[example]]
+name = "host_function"
+required-features = ["serde", "stdlib"]
+
+[[bench]]
+name = "render"
+harness = false
+required-features = ["serde", "stdlib"]

@@ -1,0 +1,59 @@
+name: Compatibility
+
+# Re-checks Scribra against the live reference engine (Scriban 7.6.1 through
+# tools/scriban-oracle) instead of the recorded answers, and regenerates the
+# compatibility report. Fails if any case diverges without being listed in
+# tests/differential/known-divergences.toml, or if the recorded golden file
+# or the committed report is out of date.
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 4 * * 1"
+  pull_request:
+    paths:
+      - "crates/**"
+      - "tests/**"
+      - "tools/**"
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  oracle:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+      - name: Build the oracle
+        run: dotnet build tools/scriban-oracle -c Release -o "$RUNNER_TEMP/oracle"
+      - name: Differential suite against the live oracle
+        env:
+          SCRIBRA_ORACLE: ${{ runner.temp }}/oracle/scriban-oracle
+          SCRIBRA_DIFF_DUMP: ${{ runner.temp }}/diff
+        run: cargo test --release -p scribra-tests --test differential -- --show-output
+      - name: Upstream fixtures (pass and skip counts per category)
+        run: cargo test --release -p scribra-tests --test compatibility -- --show-output
+      - name: Recorded answers are up to date
+        env:
+          SCRIBRA_ORACLE: ${{ runner.temp }}/oracle/scriban-oracle
+        run: |
+          cargo run --release -p scribra-tests --bin differential-golden
+          git diff --exit-code -- tests/differential/golden.jsonl
+      - name: Compatibility report is up to date
+        run: |
+          cargo run --release -p scribra-tests --bin compat-report
+          git diff --exit-code -- docs/compatibility-report.md
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: differential-dump
+          path: ${{ runner.temp }}/diff
+          if-no-files-found: ignore

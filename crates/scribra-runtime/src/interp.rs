@@ -1,0 +1,1787 @@
+//! The tree-walking interpreter.
+//!
+//! Evaluation mirrors the reference engine node by node; operator semantics
+//! live in [`crate::ops`] so a future bytecode VM can share them.
+//!
+//! Two pieces of evaluation state need care:
+//!
+//! * **Auto-call.** Reading a variable path whose value is a function calls
+//!   it, unless the read is "aliased" (`@f`, the target of a call). Inner
+//!   segments of a member chain are always called. This is tracked with a
+//!   [`Mode`] (`level`, `alias`) threaded through the path evaluation, like
+//!   the reference `_getOrSetValueLevel` / `_isFunctionCallDisabled`.
+//! * **Pipes.** `x | f a` passes `x` as the first argument of the first
+//!   function called while evaluating the pipe target. The pending pipe
+//!   sources form a stack (like the reference `CurrentPipeArguments`),
+//!   threaded explicitly as `&mut Vec<&Expr>`: `a | f | g` pushes `a` then
+//!   `f`, and the pipe source is evaluated lazily by the call consuming it,
+//!   with the rest of the stack still pending. Nested expressions,
+//!   interpolations and other call arguments start a fresh stack.
+
+use std::sync::Arc;
+
+use scribra_syntax::ast::*;
+use scribra_syntax::printer::{expr_to_string, expr_type_name};
+use scribra_syntax::{SourceFile, Span};
+
+use crate::context::{Context, Flow};
+use crate::convert;
+use crate::error::{Result, RuntimeError};
+use crate::function::{Args, Function, FunctionKind, ParamKind, Signature, VarParams, literal_to_value};
+use crate::ops;
+use crate::time::{DateTime, TimeSpan};
+use crate::value::{Array, Object, Range, Value};
+
+type Pipe<'e> = Vec<&'e Expr>;
+
+#[derive(Clone, Copy, Debug)]
+struct Mode {
+    level: u32,
+    alias: bool,
+}
+
+/// Who is calling a function (for messages and spans).
+#[derive(Clone, Copy)]
+enum Caller<'e> {
+    Expr(&'e Expr),
+    Wrap(&'e Expr, Span),
+    Host(Span),
+}
+
+impl Caller<'_> {
+    fn span(&self) -> Span {
+        match self {
+            Caller::Expr(e) => e.span,
+            Caller::Wrap(_, span) | Caller::Host(span) => *span,
+        }
+    }
+
+    fn display(&self) -> String {
+        match self {
+            Caller::Expr(e) | Caller::Wrap(e, _) => expr_to_string(e),
+            Caller::Host(_) => "<host>".into(),
+        }
+    }
+}
+
+/// .NET type name used in "Unexpected type" messages.
+fn clr_type_name(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "null",
+        Value::Empty => "Scriban.Runtime.EmptyScriptObject",
+        Value::Bool(_) => "System.Boolean",
+        Value::Int(i) => {
+            if i32::try_from(*i).is_ok() {
+                "System.Int32"
+            } else {
+                "System.Int64"
+            }
+        }
+        Value::BigInt(_) => "System.Numerics.BigInteger",
+        Value::Double(_) => "System.Double",
+        Value::Float(_) => "System.Single",
+        Value::Decimal(_) => "System.Decimal",
+        Value::String(_) => "System.String",
+        Value::Array(_) => "Scriban.Runtime.ScriptArray",
+        Value::Object(_) => "Scriban.Runtime.ScriptObject",
+        Value::Range(_) => "Scriban.Runtime.ScriptRange",
+        Value::Function(_) => "Scriban.Syntax.ScriptFunction",
+        Value::DateTime(_) => "System.DateTime",
+        Value::TimeSpan(_) => "System.TimeSpan",
+    }
+}
+
+fn short_clr_name(value: &Value) -> &'static str {
+    let full = clr_type_name(value);
+    full.rsplit('.').next().unwrap_or(full)
+}
+
+impl Context<'_> {
+    // ------------------------------------------------------------------
+    // Entry points
+    // ------------------------------------------------------------------
+
+    /// Evaluates a page in the current scopes. Output is written to the
+    /// current output; the value of the last expression statement that was
+    /// not written (e.g. a `ret` value) is returned.
+    pub fn evaluate_page(&mut self, page: &Page) -> Result<Value> {
+        let previous = std::mem::replace(&mut self.source, page.source.clone());
+        self.flow = Flow::None;
+        let result = self.eval_block(&page.body);
+        self.flow = Flow::None;
+        let source = std::mem::replace(&mut self.source, previous);
+        result.map_err(|e| e.in_source(&source))
+    }
+
+    /// Evaluates a single expression (expression mode).
+    pub fn evaluate_expression(&mut self, expr: &Expr, source: &SourceFile) -> Result<Value> {
+        let previous = std::mem::replace(&mut self.source, source.clone());
+        let result = self.eval(expr, false);
+        self.source = previous;
+        result.map_err(|e| e.in_source(source))
+    }
+
+    /// Calls a function value with positional arguments (used by builtins
+    /// such as `array.each` and by the host).
+    pub fn call_function(&mut self, function: &Function, args: Vec<Value>, span: Span) -> Result<Value> {
+        let spans = vec![span; args.len()];
+        self.call_with_values(Caller::Host(span), function, args, spans, None, span)
+    }
+
+    // ------------------------------------------------------------------
+    // Statements
+    // ------------------------------------------------------------------
+
+    pub(crate) fn eval_block(&mut self, block: &Block) -> Result<Value> {
+        let previous_indent = self.current_indent.clone();
+        let mut current_indent = previous_indent.clone();
+        let mut result = Value::Null;
+        let auto_indent = self.options.auto_indent;
+        let outcome = (|| -> Result<()> {
+            for stmt in &block.stmts {
+                self.check_abort(stmt.span)?;
+                if let StmtKind::Escape(marker) = &stmt.kind {
+                    if auto_indent {
+                        if marker.entering {
+                            current_indent = marker.indent.clone();
+                        } else {
+                            current_indent = previous_indent.clone();
+                        }
+                    }
+                    self.current_indent = current_indent.clone();
+                    continue;
+                }
+                self.current_indent = current_indent.clone();
+                if matches!(stmt.kind, StmtKind::End) {
+                    continue;
+                }
+                result = self.eval_stmt(stmt)?;
+                let can_output = !matches!(&stmt.kind, StmtKind::Expr(e) if matches!(e.kind, ExprKind::Assign(_)));
+                if !can_output {
+                    result = Value::Null;
+                } else if !result.is_null() && self.flow != Flow::Return && self.enable_output {
+                    self.write_value(&result)?;
+                    result = Value::Null;
+                }
+                if self.flow != Flow::None {
+                    break;
+                }
+            }
+            Ok(())
+        })();
+        self.current_indent = previous_indent;
+        outcome.map(|()| result)
+    }
+
+    #[inline(never)]
+    fn eval_stmt(&mut self, stmt: &Stmt) -> Result<Value> {
+        self.enter_native(stmt.span)?;
+        let result = scribra_syntax::stack::grow(|| self.eval_stmt_inner(stmt));
+        self.leave_native();
+        result
+    }
+
+    #[inline(never)]
+    fn eval_stmt_inner(&mut self, stmt: &Stmt) -> Result<Value> {
+        match &stmt.kind {
+            StmtKind::Raw { text, .. } => {
+                let source = self.source.clone();
+                let slice = source.slice(*text);
+                if slice.is_empty() {
+                    return Ok(Value::Null);
+                }
+                if !self.enable_output {
+                    return Ok(Value::from(slice));
+                }
+                self.write(slice)?;
+                Ok(Value::Null)
+            }
+            StmtKind::Escape(_) | StmtKind::End | StmtKind::Nop => Ok(Value::Null),
+            StmtKind::Expr(expr) => {
+                let value = self.eval(expr, false)?;
+                if let Value::Function(f) = &value
+                    && f.is_block()
+                {
+                    return self.eval_block_delegate(f);
+                }
+                Ok(value)
+            }
+            StmtKind::If(s) => self.eval_if(s),
+            StmtKind::Else(s) => self.eval_block(&s.body),
+            StmtKind::Case(s) => {
+                let Some(value) = &s.value else {
+                    return Ok(Value::Null);
+                };
+                let case_value = self.eval(value, false)?;
+                self.case_values.push(case_value);
+                let result = self.eval_block(&s.body);
+                self.case_values.pop();
+                result
+            }
+            StmtKind::When(s) => self.eval_when(s, stmt.span),
+            StmtKind::For(s) => self.eval_loop_stmt(stmt.span, |ctx| ctx.eval_for(s, stmt.span)),
+            StmtKind::While(s) => self.eval_loop_stmt(stmt.span, |ctx| ctx.eval_while(s)),
+            StmtKind::Capture(s) => {
+                let Some(target) = &s.target else {
+                    return Ok(Value::Null);
+                };
+                self.push_capture();
+                let result = self.eval_block(&s.body);
+                let text = self.pop_capture();
+                result?;
+                self.set_value(target, Value::from(text))?;
+                Ok(Value::Null)
+            }
+            StmtKind::With(s) => {
+                let Some(target) = &s.target else {
+                    return Ok(Value::Null);
+                };
+                let value = self.get_path(target, Mode { level: 0, alias: false }, &mut Vec::new())?;
+                let Value::Object(object) = value else {
+                    let name = match &value {
+                        Value::Null => "null",
+                        Value::Array(_) => "ScriptArray",
+                        other => short_clr_name(other),
+                    };
+                    if let Value::Array(_) = value {
+                        // Arrays are script objects in the reference engine.
+                    }
+                    return Err(RuntimeError::new(
+                        target.span,
+                        format!(
+                            "Invalid target property `{}` used for [with] statement. Must be a ScriptObject instead of `{name}`",
+                            expr_to_string(target)
+                        ),
+                    ));
+                };
+                self.push_global(object);
+                let result = self.eval_block(&s.body);
+                self.pop_global();
+                result
+            }
+            StmtKind::Wrap(s) => self.eval_wrap(s, stmt.span),
+            StmtKind::Import(expr) => {
+                let value = self.eval(expr, false)?;
+                match value {
+                    Value::Null => Ok(Value::Null),
+                    Value::Object(o) => {
+                        self.current_global().import(&o);
+                        Ok(Value::Null)
+                    }
+                    other => Err(RuntimeError::new(
+                        expr.span,
+                        format!(
+                            "Unexpected value `{}` for import. Expecting an plain script object.",
+                            other.type_name()
+                        ),
+                    )),
+                }
+            }
+            StmtKind::ReadOnly(variable) => {
+                self.set_variable_readonly(variable)?;
+                Ok(Value::Null)
+            }
+            StmtKind::Return(expr) => {
+                let value = match expr {
+                    Some(e) => self.eval(e, false)?,
+                    None => Value::Null,
+                };
+                let value = match value {
+                    Value::Range(r) => {
+                        let items = self.materialize_range(stmt.span, &r)?;
+                        Value::Array(self.new_array(items))
+                    }
+                    other => other,
+                };
+                self.flow = Flow::Return;
+                Ok(value)
+            }
+            StmtKind::Break | StmtKind::Continue => {
+                let is_break = matches!(stmt.kind, StmtKind::Break);
+                if self.in_loop() {
+                    self.flow = if is_break { Flow::Break } else { Flow::Continue };
+                } else if self.options.break_continue_as_return_outside_loop {
+                    self.flow = Flow::Return;
+                } else {
+                    let name = if is_break { "break" } else { "continue" };
+                    return Err(RuntimeError::new(
+                        stmt.span,
+                        format!("The <{name}> statement can only be used inside for/while loops"),
+                    ));
+                }
+                Ok(Value::Null)
+            }
+            StmtKind::Function(decl) => {
+                let function = Value::Function(Function::script(decl.clone()));
+                match &decl.name {
+                    Some(name) => {
+                        self.set_variable(name, function, false)?;
+                        Ok(Value::Null)
+                    }
+                    None => Ok(function),
+                }
+            }
+        }
+    }
+
+    fn eval_if(&mut self, s: &IfStmt) -> Result<Value> {
+        let condition = match &s.condition {
+            Some(c) => {
+                let v = self.eval(c, false)?;
+                convert::to_bool(&v)
+            }
+            None => false,
+        };
+        if condition {
+            self.eval_block(&s.then)
+        } else if let Some(else_branch) = &s.else_branch {
+            self.eval_stmt(else_branch)
+        } else {
+            Ok(Value::Null)
+        }
+    }
+
+    fn eval_when(&mut self, s: &WhenStmt, span: Span) -> Result<Value> {
+        let case_value = self.case_values.last().cloned().unwrap_or_default();
+        for value in &s.values {
+            let when_value = self.eval(value, false)?;
+            let result = ops::binary(self, span, BinaryOp::CompareEqual, span, case_value.clone(), span, when_value)?;
+            if matches!(result, Value::Bool(true)) {
+                return self.eval_block(&s.body);
+            }
+        }
+        match &s.next {
+            Some(next) => self.eval_stmt(next),
+            None => Ok(Value::Null),
+        }
+    }
+
+    fn eval_loop_stmt(&mut self, span: Span, body: impl FnOnce(&mut Self) -> Result<Value>) -> Result<Value> {
+        self.enter_loop(span);
+        let result = body(self);
+        self.exit_loop();
+        if self.flow != Flow::Return {
+            self.flow = Flow::None;
+        }
+        result
+    }
+
+    fn continue_loop(&mut self) -> bool {
+        if self.flow == Flow::Return {
+            return false;
+        }
+        let result = self.flow != Flow::Break;
+        self.flow = Flow::None;
+        result
+    }
+
+    fn loop_source(&mut self, value: &Value, span: Span) -> Result<Option<LoopSource>> {
+        Ok(Some(match value {
+            Value::Null => return Ok(None),
+            Value::Array(a) => LoopSource::Array(a.clone()),
+            Value::Range(r) => LoopSource::Range(r.clone()),
+            Value::String(s) => LoopSource::Chars(s.chars().collect()),
+            Value::Object(o) => LoopSource::Object(o.clone()),
+            Value::Empty => LoopSource::Chars(Vec::new()),
+            other => {
+                return Err(RuntimeError::new(
+                    span,
+                    format!("Unexpected type `{}` for iterator", clr_type_name(other)),
+                ));
+            }
+        }))
+    }
+
+    fn eval_for(&mut self, s: &ForStmt, stmt_span: Span) -> Result<Value> {
+        let (Some(iterator), Some(variable)) = (&s.iterator, &s.variable) else {
+            return Err(RuntimeError::new(stmt_span, "Invalid for statement. Variable and iterator are required."));
+        };
+        let iterated = self.eval(iterator, false)?;
+        let Some(source) = self.loop_source(&iterated, iterator.span)? else {
+            return Ok(Value::Null);
+        };
+        let mut reversed = false;
+        let mut offset: i64 = 0;
+        let mut limit: i64 = -1;
+        let table_row = s.kind == ForKind::TableRow;
+        let mut columns: i64 = 1;
+        if !s.options.is_empty() {
+            for option in &s.options {
+                match &*option.name.name {
+                    "offset" => {
+                        let Some(v) = &option.value else {
+                            return Err(RuntimeError::new(
+                                option.span,
+                                "Invalid `offset` argument. Value is required.",
+                            ));
+                        };
+                        let value = self.eval(v, false)?;
+                        offset = i64::from(convert::to_int(v.span, &value)?);
+                    }
+                    "reversed" => reversed = true,
+                    "limit" => {
+                        let Some(v) = &option.value else {
+                            return Err(RuntimeError::new(option.span, "Invalid `limit` argument. Value is required."));
+                        };
+                        let value = self.eval(v, false)?;
+                        limit = i64::from(convert::to_int(v.span, &value)?);
+                    }
+                    "cols" if table_row => {
+                        let Some(v) = &option.value else {
+                            return Err(RuntimeError::new(option.span, "Invalid `cols` argument. Value is required."));
+                        };
+                        let value = self.eval(v, false)?;
+                        columns = i64::from(convert::to_int(v.span, &value)?);
+                        if columns <= 0 {
+                            columns = 1;
+                        }
+                    }
+                    _ => {
+                        let source = self.source.clone();
+                        return Err(RuntimeError::new(
+                            option.span,
+                            format!(
+                                "Unsupported argument `{}` for statement: `{}`",
+                                option.name.display_name(),
+                                source.slice(stmt_span).trim_end()
+                            ),
+                        ));
+                    }
+                }
+            }
+        }
+        let items = LoopWindow::new(self, source, offset, limit, reversed);
+        let count = items.initial_len;
+
+        if table_row {
+            self.write("<tr class=\"row1\">")?;
+        }
+        let state = self.new_object();
+        let length = i64::try_from(count).unwrap_or(i64::MAX);
+        state.insert("length", Value::Int(length));
+        let state_name = if table_row { "tablerow" } else { "for" };
+        self.set_loop_variable(
+            &Variable::new(state_name, VariableScope::Global, Span::default()),
+            Value::Object(state.clone()),
+        )?;
+        let mut loop_result = Value::Null;
+        let mut previous: Option<Value> = None;
+        let mut entered = false;
+        let mut index = 0;
+        while let Some(value) = items.get(self, index) {
+            entered = true;
+            self.step_loop()?;
+            let i = index as i64;
+            state.insert("index", Value::Int(i));
+            state.insert("first", Value::Bool(index == 0));
+            state.insert("even", Value::Bool(index % 2 == 0));
+            state.insert("odd", Value::Bool(index % 2 == 1));
+            state.insert("last", Value::Bool(items.is_last(index)));
+            state.insert("rindex", Value::Int(length - i - 1));
+            let changed = previous.as_ref().is_none_or(|p| !ops::values_equal(p, &value));
+            state.insert("changed", Value::Bool(changed));
+            if table_row {
+                let column = i % columns;
+                state.insert("col", Value::Int(column));
+                state.insert("col0", Value::Int(column));
+                state.insert("col_first", Value::Bool(column == 0));
+                state.insert("col_last", Value::Bool((i + 1) % columns == 0));
+            }
+            match &variable.kind {
+                ExprKind::Variable(v) => self.set_loop_variable(v, value.clone())?,
+                _ => self.set_value(variable, value.clone())?,
+            }
+            if table_row {
+                let column = i % columns;
+                if column == 0 && i > 0 {
+                    self.write("</tr>")?;
+                    let nl = self.options.newline.clone();
+                    self.write(&nl)?;
+                    let row = i / columns + 1;
+                    self.write(&format!("<tr class=\"row{row}\">"))?;
+                }
+                self.write(&format!("<td class=\"col{}\">", column + 1))?;
+                loop_result = self.eval_block(&s.body)?;
+                self.write("</td>")?;
+            } else {
+                loop_result = self.eval_block(&s.body)?;
+            }
+            // Moving to the next item fails when the body changed a
+            // collection that is enumerated directly (.NET enumerators).
+            if items.modified(index) {
+                return Err(RuntimeError::new(
+                    stmt_span,
+                    "Collection was modified; enumeration operation may not execute.",
+                ));
+            }
+            if !self.continue_loop() || items.is_last(index) {
+                break;
+            }
+            previous = Some(value);
+            index += 1;
+        }
+        if table_row {
+            self.write("</tr>")?;
+            let nl = self.options.newline.clone();
+            self.write(&nl)?;
+        }
+        if !entered && let Some(else_body) = &s.else_body {
+            loop_result = self.eval_block(else_body)?;
+        }
+        Ok(loop_result)
+    }
+
+    fn eval_while(&mut self, s: &WhileStmt) -> Result<Value> {
+        let state = self.new_object();
+        state.insert("length", Value::Int(0));
+        self.set_loop_variable(
+            &Variable::new("while", VariableScope::Global, Span::default()),
+            Value::Object(state.clone()),
+        )?;
+        let mut result = Value::Null;
+        let mut index: i64 = 0;
+        loop {
+            self.step_loop()?;
+            let Some(condition) = &s.condition else {
+                break;
+            };
+            let v = self.eval(condition, false)?;
+            if !convert::to_bool(&v) {
+                break;
+            }
+            state.insert("index", Value::Int(index));
+            state.insert("first", Value::Bool(index == 0));
+            state.insert("even", Value::Bool(index % 2 == 0));
+            state.insert("odd", Value::Bool(index % 2 == 1));
+            state.insert("last", Value::Bool(false));
+            state.insert("rindex", Value::Int(-index - 1));
+            state.insert("changed", Value::Bool(false));
+            index += 1;
+            result = self.eval_block(&s.body)?;
+            if !self.continue_loop() {
+                break;
+            }
+        }
+        Ok(result)
+    }
+
+    fn eval_wrap(&mut self, s: &WrapStmt, span: Span) -> Result<Value> {
+        let Some(target) = &s.target else {
+            return Err(RuntimeError::new(span, "Invalid wrap statement. Target and body are required."));
+        };
+        let block = Function::block(s.body.clone(), self.source.clone());
+        if let ExprKind::Call(_) = &target.kind {
+            self.block_delegates.push(block);
+            return self.eval(target, false);
+        }
+        let function = self.eval(target, true)?;
+        let Value::Function(f) = &function else {
+            return Err(RuntimeError::new(
+                target.span,
+                format!(
+                    "Expecting a direct function instead of the expression `{}/{}`",
+                    expr_to_string(target),
+                    expr_type_name(target)
+                ),
+            ));
+        };
+        let f = f.clone();
+        self.block_delegates.push(block);
+        self.call(Caller::Wrap(target, span), &f, &[], None, &mut Vec::new(), span)
+    }
+
+    fn eval_block_delegate(&mut self, f: &Function) -> Result<Value> {
+        let FunctionKind::Block { block, source } = &*f.0 else {
+            return Ok(Value::Null);
+        };
+        let previous = std::mem::replace(&mut self.source, source.clone());
+        let result = self.eval_block(block);
+        self.source = previous;
+        result.map_err(|e| e.in_source(source))
+    }
+
+    // ------------------------------------------------------------------
+    // Expressions
+    // ------------------------------------------------------------------
+
+    /// `Evaluate(node, alias)` of the reference engine.
+    pub(crate) fn eval(&mut self, expr: &Expr, alias: bool) -> Result<Value> {
+        self.eval_mode(expr, Mode { level: 0, alias }, &mut Vec::new())
+    }
+
+    fn eval_mode<'e>(&mut self, expr: &'e Expr, mode: Mode, pipe: &mut Pipe<'e>) -> Result<Value> {
+        self.enter_native(expr.span)?;
+        let result = scribra_syntax::stack::grow(|| self.eval_mode_inner(expr, mode, pipe));
+        self.leave_native();
+        result
+    }
+
+    #[inline(never)]
+    fn eval_mode_inner<'e>(&mut self, expr: &'e Expr, mode: Mode, pipe: &mut Pipe<'e>) -> Result<Value> {
+        let mode = Mode { level: 0, alias: mode.alias };
+        match &expr.kind {
+            ExprKind::Literal(literal) => Ok(literal_to_value(literal)),
+            ExprKind::Variable(_)
+            | ExprKind::Member(_)
+            | ExprKind::Index(_)
+            | ExprKind::This
+            | ExprKind::IsEmpty(_) => self.get_path(expr, mode, pipe),
+            ExprKind::Nested(_) => self.get_path(expr, mode, &mut Vec::new()),
+            ExprKind::Call(call) => self.eval_call(expr, call, pipe),
+            ExprKind::NamedArg(arg) => match &arg.value {
+                Some(v) => self.eval_mode(v, Mode { level: 0, alias: false }, pipe),
+                None => Ok(Value::Bool(true)),
+            },
+            ExprKind::Pipe(p) => self.eval_pipe(p, pipe),
+            ExprKind::Binary(b) => self.eval_binary(b, expr.span, pipe),
+            ExprKind::Unary(u) => self.eval_unary(u, pipe),
+            ExprKind::IncDec(i) => {
+                let current = self.eval_mode(&i.target, Mode { level: 0, alias: false }, pipe)?;
+                let value = ops::unary(self, i.target.span, UnaryOp::Plus, current)?;
+                let delta = Value::Int(if i.increment { 1 } else { -1 });
+                let updated = ops::binary(
+                    self,
+                    i.target.span,
+                    BinaryOp::Add,
+                    i.target.span,
+                    value.clone(),
+                    i.target.span,
+                    delta,
+                )?;
+                self.set_value(&i.target, updated.clone())?;
+                Ok(if i.post { value } else { updated })
+            }
+            ExprKind::Assign(a) => {
+                let value = match a.op.binary() {
+                    None => self.eval_mode(&a.value, Mode { level: 0, alias: false }, pipe)?,
+                    Some(op) => {
+                        let right = self.eval(&a.value, false)?;
+                        let left = self.eval(&a.target, false)?;
+                        ops::binary(self, expr.span, op, expr.span, left, expr.span, right)?
+                    }
+                };
+                self.set_value(&a.target, value)?;
+                Ok(Value::Null)
+            }
+            ExprKind::Conditional(c) => {
+                let condition = self.eval_mode(&c.condition, Mode { level: 0, alias: false }, pipe)?;
+                let branch = if convert::to_bool(&condition) { &c.then_value } else { &c.else_value };
+                self.eval_mode(branch, Mode { level: 0, alias: false }, pipe)
+            }
+            ExprKind::Array(items) => {
+                let mut values = Vec::with_capacity(items.len());
+                for item in items {
+                    values.push(self.eval_mode(item, Mode { level: 0, alias: false }, pipe)?);
+                }
+                self.check_collection_size(expr.span, values.len())?;
+                Ok(Value::Array(self.new_array(values)))
+            }
+            ExprKind::Object(members) => {
+                let object = self.new_object();
+                self.push_global_only(object.clone());
+                let result = (|| {
+                    for member in members {
+                        let value = self.eval(&member.value, false)?;
+                        let variable = Variable::new(member.key.clone(), VariableScope::Global, member.key_span);
+                        self.set_variable(&variable, value, false)?;
+                    }
+                    Ok(())
+                })();
+                self.pop_global_only();
+                result.map(|()| Value::Object(object))
+            }
+            ExprKind::InterpolatedString(parts) => {
+                let mut out = String::new();
+                for part in parts {
+                    let value = self.eval(part, false)?;
+                    if !value.is_null() {
+                        let text = match &value {
+                            Value::String(s) => s.to_string(),
+                            other => self.to_string_or_empty(other)?,
+                        };
+                        out.push_str(&text);
+                    }
+                }
+                Ok(Value::from(out))
+            }
+            ExprKind::Interpolation(inner) => self.eval(inner, false),
+            ExprKind::Function(decl) => Ok(Value::Function(Function::script(decl.clone()))),
+            ExprKind::Error => Err(RuntimeError::new(expr.span, "Invalid expression")),
+        }
+    }
+
+    fn eval_binary<'e>(&mut self, b: &'e BinaryExpr, span: Span, pipe: &mut Pipe<'e>) -> Result<Value> {
+        let _ = span;
+        let plain = Mode { level: 0, alias: false };
+        let left = self.eval_mode(&b.left, plain, pipe)?;
+        match b.op {
+            BinaryOp::And => {
+                if !convert::to_bool(&left) {
+                    return Ok(Value::Bool(false));
+                }
+                let right = self.eval_mode(&b.right, plain, pipe)?;
+                Ok(Value::Bool(convert::to_bool(&right)))
+            }
+            BinaryOp::Or => {
+                if convert::to_bool(&left) {
+                    return Ok(Value::Bool(true));
+                }
+                let right = self.eval_mode(&b.right, plain, pipe)?;
+                Ok(Value::Bool(convert::to_bool(&right)))
+            }
+            op => {
+                let right = self.eval_mode(&b.right, plain, pipe)?;
+                ops::binary(self, b.op_span, op, b.left.span, left, b.right.span, right)
+            }
+        }
+    }
+
+    fn eval_unary<'e>(&mut self, u: &'e UnaryExpr, pipe: &mut Pipe<'e>) -> Result<Value> {
+        match u.op {
+            UnaryOp::FunctionAlias => self.eval_mode(&u.operand, Mode { level: 0, alias: true }, pipe),
+            op => {
+                let value = self.eval_mode(&u.operand, Mode { level: 0, alias: false }, pipe)?;
+                // The reference engine reports unary errors at the operand.
+                ops::unary(self, u.operand.span, op, value)
+            }
+        }
+    }
+
+    fn eval_pipe<'e>(&mut self, p: &'e PipeExpr, pipe: &mut Pipe<'e>) -> Result<Value> {
+        let depth = pipe.len();
+        pipe.push(&p.from);
+        let result = match self.eval_mode(&p.to, Mode { level: 0, alias: false }, pipe) {
+            Ok(value) => value,
+            Err(e) => {
+                pipe.truncate(depth);
+                return Err(e);
+            }
+        };
+        let pending = pipe.len() > depth && pipe.last().is_some_and(|e| std::ptr::eq(*e, &p.from));
+        if pending {
+            if let Value::Function(f) = &result
+                && !f.is_block()
+            {
+                let f = f.clone();
+                let from = pipe.pop();
+                return self.call(Caller::Expr(&p.to), &f, &[], from, pipe, p.to.span);
+            }
+            pipe.truncate(depth);
+            return Err(RuntimeError::new(
+                p.to.span,
+                format!("Pipe expression destination `{}` is not a valid function ", expr_to_string(&p.to)),
+            ));
+        }
+        Ok(result)
+    }
+
+    fn eval_call<'e>(&mut self, expr: &'e Expr, call: &'e CallExpr, pipe: &mut Pipe<'e>) -> Result<Value> {
+        let target = self.eval(&call.target, true)?;
+        if target.is_null() {
+            if self.options.relaxed_function_access {
+                return Ok(Value::Null);
+            }
+            return Err(RuntimeError::new(
+                call.target.span,
+                format!("The function `{}` was not found", expr_to_string(&call.target)),
+            ));
+        }
+        let from = pipe.pop();
+        match &target {
+            Value::Function(f) if !f.is_block() => {
+                let f = f.clone();
+                self.call(Caller::Expr(expr), &f, &call.args, from, pipe, expr.span)
+            }
+            other => {
+                let _ = self.block_delegates.pop();
+                if from.is_some() {
+                    return Err(RuntimeError::new(
+                        expr.span,
+                        format!(
+                            "Pipe expression destination `{}` is not a valid function ",
+                            expr_to_string(&call.target)
+                        ),
+                    ));
+                }
+                let shown = ops::display_for_error(self, other);
+                Err(RuntimeError::new(expr.span, format!("Invalid target function `{shown}` ({})", other.type_name())))
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Variable paths
+    // ------------------------------------------------------------------
+
+    /// `GetValue(target)` of the reference engine: reads a variable path at
+    /// `mode.level + 1` and auto-calls functions.
+    #[inline(never)]
+    fn get_path<'e>(&mut self, expr: &'e Expr, mode: Mode, pipe: &mut Pipe<'e>) -> Result<Value> {
+        let level = mode.level + 1;
+        let inner = Mode { level, alias: mode.alias };
+        let value = match &expr.kind {
+            ExprKind::Variable(v) => self.get_variable(v)?,
+            ExprKind::This => Value::Object(self.current_global()),
+            ExprKind::Nested(inner_expr) => self.eval(inner_expr, false)?,
+            ExprKind::Member(m) => self.get_member(expr, m, inner)?,
+            ExprKind::IsEmpty(e) => {
+                let target = self.get_path(&e.target, inner, &mut Vec::new())?;
+                if target.is_null() && !self.options.relaxed_member_access {
+                    return Err(RuntimeError::new(
+                        e.member.span,
+                        format!(
+                            "Object `{}` is null. Cannot access member: {}",
+                            expr_to_string(&e.target),
+                            expr_to_string(expr)
+                        ),
+                    ));
+                }
+                convert::is_empty(&target)
+            }
+            ExprKind::Index(i) => self.get_index(i, inner, None)?,
+            _ => self.eval(expr, false)?,
+        };
+        let allow_call = !mode.alias || level > 1;
+        if allow_call
+            && let Value::Function(f) = &value
+            && !f.is_block()
+        {
+            let f = f.clone();
+            let from = if level == 1 { pipe.pop() } else { None };
+            return self.call(Caller::Expr(expr), &f, &[], from, pipe, expr.span);
+        }
+        Ok(value)
+    }
+
+    fn get_member(&mut self, expr: &Expr, m: &MemberExpr, mode: Mode) -> Result<Value> {
+        let target = self.get_path(&m.target, mode, &mut Vec::new())?;
+        if target.is_null() {
+            if self.options.relaxed_target_access || m.optional {
+                return Ok(Value::Null);
+            }
+            if !self.options.relaxed_member_access {
+                return Err(RuntimeError::new(
+                    m.member.span,
+                    format!(
+                        "Object `{}` is null. Cannot access member: {}",
+                        expr_to_string(&m.target),
+                        expr_to_string(expr)
+                    ),
+                ));
+            }
+            return Err(RuntimeError::new(
+                m.member.span,
+                format!("Cannot get the member {} for a null object.", expr_to_string(expr)),
+            ));
+        }
+        match self.member_value(&target, &m.member.name, m.member.span)? {
+            Some(v) => Ok(v),
+            None => {
+                if !self.options.relaxed_member_access {
+                    return Err(RuntimeError::new(
+                        m.member.span,
+                        format!("Cannot get member with name {}.", m.member.name),
+                    ));
+                }
+                Ok(Value::Null)
+            }
+        }
+    }
+
+    /// Reads a named member of any value (`None` when it does not exist).
+    pub fn member_value(&mut self, target: &Value, name: &str, span: Span) -> Result<Option<Value>> {
+        Ok(match target {
+            Value::Object(o) => o.get(name),
+            Value::Array(a) => {
+                if name == "size" {
+                    Some(Value::from(a.len()))
+                } else {
+                    a.get_member(name)
+                }
+            }
+            Value::Range(r) => (name == "size").then(|| r.count()),
+            Value::String(s) => (name == "size").then(|| Value::from(crate::context::utf16_len(s))),
+            Value::DateTime(d) => datetime_member(*d, name),
+            Value::TimeSpan(t) => timespan_member(*t, name),
+            Value::Bool(_)
+            | Value::Int(_)
+            | Value::BigInt(_)
+            | Value::Double(_)
+            | Value::Float(_)
+            | Value::Decimal(_) => {
+                if !self.options.relaxed_member_access {
+                    let shown = ops::display_for_error(self, target);
+                    return Err(RuntimeError::new(
+                        span,
+                        format!(
+                            "Cannot get or set a member on the primitive `{shown}/{}` when accessing member: {name}",
+                            target.type_name()
+                        ),
+                    ));
+                }
+                Some(Value::Null)
+            }
+            Value::Null | Value::Empty | Value::Function(_) => None,
+        })
+    }
+
+    fn get_index(&mut self, i: &IndexExpr, mode: Mode, set: Option<Value>) -> Result<Value> {
+        let setter = set.is_some();
+        let target = self.get_path(&i.target, mode, &mut Vec::new())?;
+        let target_text = || expr_to_string(&i.target);
+        let this_text = || format!("{}[{}]", expr_to_string(&i.target), expr_to_string(&i.index));
+        if target.is_null() {
+            if !setter && (self.options.relaxed_target_access || has_null_conditional(&i.target)) {
+                return Ok(Value::Null);
+            }
+            return Err(RuntimeError::new(
+                i.target.span,
+                format!("Object `{}` is null. Cannot access indexer: {}", target_text(), this_text()),
+            ));
+        }
+        let index = self.eval(&i.index, false)?;
+        if index.is_null() {
+            if self.options.null_indexer {
+                return Ok(Value::Null);
+            }
+            return Err(RuntimeError::new(
+                i.index.span,
+                format!("Cannot access target `{}` with a null indexer: {}", target_text(), this_text()),
+            ));
+        }
+        let use_members = match &target {
+            Value::Object(_) | Value::Empty => true,
+            Value::Array(_) | Value::Range(_) => matches!(index, Value::String(_)),
+            Value::String(_) => false,
+            Value::Bool(_)
+            | Value::Int(_)
+            | Value::BigInt(_)
+            | Value::Double(_)
+            | Value::Float(_)
+            | Value::Decimal(_) => false,
+            _ => true,
+        };
+        if use_members {
+            let key = self.to_string_or_empty(&index)?;
+            if let Some(value) = set {
+                let ok = match &target {
+                    Value::Object(o) => o.set(key.as_str(), value).is_ok(),
+                    Value::Array(a) => key != "size" && a.set_member(&key, value).is_ok(),
+                    Value::Empty => {
+                        return Err(RuntimeError::new(i.index.span, "Cannot set a property on the empty object"));
+                    }
+                    _ => false,
+                };
+                if !ok {
+                    return Err(RuntimeError::new(
+                        i.index.span,
+                        format!(
+                            "Cannot set a value for the readonly member `{key}` in the indexer: {}['{key}']",
+                            target_text()
+                        ),
+                    ));
+                }
+                return Ok(Value::Null);
+            }
+            return match self.member_value(&target, &key, i.index.span)? {
+                Some(v) => Ok(v),
+                None if !self.options.relaxed_member_access => Err(RuntimeError::new(
+                    i.index.span,
+                    format!("Cannot access target `{}` with an indexer: {}", target_text(), expr_to_string(&i.index)),
+                )),
+                None => Ok(Value::Null),
+            };
+        }
+        let mut idx = i64::from(convert::to_int(i.index.span, &index)?);
+        let length = match &target {
+            Value::Array(a) => a.len() as i64,
+            Value::Range(r) => r.len() as i64,
+            Value::String(s) => crate::context::utf16_len(s) as i64,
+            primitive => {
+                let shown = ops::display_for_error(self, primitive);
+                return Err(RuntimeError::new(
+                    i.target.span,
+                    format!("Cannot use the {} primitive `{shown}` as a list.", primitive.type_name()),
+                ));
+            }
+        };
+        if idx < 0 {
+            idx += length;
+        }
+        if !self.options.relaxed_indexer_access && (idx < 0 || idx >= length) {
+            return Err(RuntimeError::new(
+                i.index.span,
+                format!(
+                    "The index {idx} is out of bounds [0, {length}] on the `{}` with the indexer: {}",
+                    target_text(),
+                    expr_to_string(&i.index)
+                ),
+            ));
+        }
+        if idx < 0 {
+            return Ok(Value::Null);
+        }
+        let idx = idx as usize;
+        match (&target, set) {
+            (Value::Array(a), Some(value)) => {
+                a.set(idx, value).map_err(|_| RuntimeError::new(i.index.span, "Collection is read-only."))?;
+                Ok(Value::Null)
+            }
+            (Value::String(_), Some(_)) => {
+                Err(RuntimeError::new(i.index.span, "Cannot replace a character in a string"))
+            }
+            (Value::Range(_), Some(_)) => Err(RuntimeError::new(i.index.span, "Collection is read-only.")),
+            (Value::Array(a), None) => Ok(a.get(idx).unwrap_or_default()),
+            (Value::Range(r), None) => Ok(r.get(idx).unwrap_or_default()),
+            (Value::String(s), None) => {
+                let units: Vec<u16> = s.encode_utf16().collect();
+                match units.get(idx) {
+                    Some(&unit) => Ok(Value::from(String::from_utf16_lossy(&[unit]))),
+                    None => Err(RuntimeError::new(i.index.span, "Index was outside the bounds of the array.")),
+                }
+            }
+            _ => Ok(Value::Null),
+        }
+    }
+
+    /// `SetValue(target, value)` of the reference engine.
+    pub(crate) fn set_value(&mut self, target: &Expr, value: Value) -> Result<()> {
+        let mode = Mode { level: 1, alias: false };
+        match &target.kind {
+            ExprKind::Variable(v) => self.set_variable(v, value, false),
+            ExprKind::Member(m) => {
+                let object = self.get_path(&m.target, mode, &mut Vec::new())?;
+                if object.is_null() {
+                    return Err(RuntimeError::new(
+                        m.member.span,
+                        format!(
+                            "Object `{}` is null. Cannot access member: {}",
+                            expr_to_string(&m.target),
+                            expr_to_string(target)
+                        ),
+                    ));
+                }
+                let name = &m.member.name;
+                let ok = match &object {
+                    Value::Object(o) => o.set(name.clone(), value).is_ok(),
+                    Value::Array(a) => &**name != "size" && a.set_member(name, value).is_ok(),
+                    Value::Empty => {
+                        return Err(RuntimeError::new(m.member.span, "Cannot set a property on the empty object"));
+                    }
+                    Value::Bool(_)
+                    | Value::Int(_)
+                    | Value::BigInt(_)
+                    | Value::Double(_)
+                    | Value::Float(_)
+                    | Value::Decimal(_) => {
+                        let shown = ops::display_for_error(self, &object);
+                        return Err(RuntimeError::new(
+                            m.member.span,
+                            format!(
+                                "Cannot get or set a member on the primitive `{shown}/{}` when accessing member: {name}",
+                                object.type_name()
+                            ),
+                        ));
+                    }
+                    _ => false,
+                };
+                if !ok {
+                    return Err(RuntimeError::new(
+                        m.member.span,
+                        format!("Cannot set a value for the readonly member: {}", expr_to_string(target)),
+                    ));
+                }
+                Ok(())
+            }
+            ExprKind::Index(i) => self.get_index(i, mode, Some(value)).map(|_| ()),
+            ExprKind::Nested(inner) => self.set_value(inner, value),
+            ExprKind::This => Err(RuntimeError::new(target.span, "Cannot set this variable")),
+            ExprKind::IsEmpty(_) => Err(RuntimeError::new(target.span, "The `.empty?` property cannot be set")),
+            _ => Err(RuntimeError::new(target.span, "Unsupported target expression for assignment.")),
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Calls
+    // ------------------------------------------------------------------
+
+    fn call<'e>(
+        &mut self,
+        caller: Caller<'e>,
+        function: &Function,
+        args: &'e [Expr],
+        pipe_from: Option<&'e Expr>,
+        pipe_rest: &mut Pipe<'e>,
+        call_span: Span,
+    ) -> Result<Value> {
+        let has_pipe = pipe_from.is_some();
+        let all: Vec<&Expr> = pipe_from.into_iter().chain(args.iter()).collect();
+        let param_count = function.param_count();
+        let var_params = function.var_params();
+        let mut values: Vec<Value> = Vec::with_capacity(all.len().max(param_count));
+        let mut spans: Vec<Span> = Vec::with_capacity(all.len());
+        let mut named: Option<Object> = None;
+        let mut mask: u32 = 0;
+
+        for (position, argument) in all.iter().enumerate() {
+            let mut index = values.len();
+            let mut value_expr: &Expr = argument;
+            if let ExprKind::NamedArg(named_arg) = &argument.kind {
+                let name = &named_arg.name.name;
+                let found = function.param_index(name);
+                if var_params != VarParams::None && found.is_none() {
+                    let value = match &named_arg.value {
+                        Some(v) => self.eval(v, false)?,
+                        None => Value::Bool(true),
+                    };
+                    named.get_or_insert_with(Object::new).insert(name.clone(), value);
+                    continue;
+                }
+                index = found.unwrap_or(values.len());
+                if let Some(v) = &named_arg.value {
+                    value_expr = v;
+                }
+            }
+            // Host (.NET-delegate) functions look up their parameter info
+            // before the argument is evaluated; past the last parameter the
+            // lookup itself fails.
+            if !function.is_script() && var_params == VarParams::None && index >= param_count {
+                return Err(surplus_argument(caller.span(), param_count));
+            }
+            let value = if let ExprKind::NamedArg(named_arg) = &argument.kind {
+                if named_arg.value.is_none() { Value::Bool(true) } else { self.eval(value_expr, false)? }
+            } else if position == 0 && has_pipe {
+                // The pipe source sees the rest of the pending pipe stack.
+                self.eval_mode(argument, Mode { level: 0, alias: false }, pipe_rest)?
+            } else {
+                self.eval(argument, false)?
+            };
+            let expand = matches!(&argument.kind, ExprKind::Unary(u) if u.op == UnaryOp::ParametersExpand);
+            if expand {
+                let items = match &value {
+                    Value::Array(a) => Some(a.to_vec()),
+                    Value::Range(r) => Some(self.materialize_range(argument.span, r)?),
+                    Value::String(s) => Some(s.chars().map(|c| Value::from(c.to_string())).collect()),
+                    _ => None,
+                };
+                if let Some(items) = items {
+                    for item in items {
+                        if !function.is_script() && var_params == VarParams::None && values.len() >= param_count {
+                            return Err(surplus_argument(caller.span(), param_count));
+                        }
+                        let kind = function.param_kind(values.len());
+                        let converted = self.convert_arg(call_span, item, kind)?;
+                        self.set_argument(function, &mut values, &mut mask, index, converted, param_count);
+                        spans.push(argument.span);
+                        index += 1;
+                    }
+                    continue;
+                }
+            }
+            let kind = function.param_kind(index);
+            let converted = self.convert_arg(argument.span, value, kind)?;
+            self.set_argument(function, &mut values, &mut mask, index, converted, param_count);
+            while spans.len() < values.len() {
+                spans.push(argument.span);
+            }
+            if index < spans.len() {
+                spans[index] = argument.span;
+            }
+        }
+
+        if var_params != VarParams::Direct && param_count > 0 {
+            let start = values.len();
+            self.fill_optional(function, &mut values, &mut mask, start, param_count - 1);
+        }
+        let required = function.required_count();
+        let required_mask = 1u32.wrapping_shl(required as u32).wrapping_sub(1);
+        let masked = mask & required_mask;
+        let after = Span::new(caller.span().end, caller.span().end);
+        if masked != required_mask {
+            let count = masked.count_ones();
+            return Err(RuntimeError::new(
+                after,
+                format!(
+                    "Invalid number of arguments `{count}` passed to `{}` while expecting `{required}` arguments",
+                    caller.display()
+                ),
+            ));
+        }
+        if var_params == VarParams::None && values.len() > param_count {
+            let span = if !values.is_empty() && values.len() <= all.len() { all[values.len() - 1].span } else { after };
+            return Err(RuntimeError::new(
+                span,
+                format!(
+                    "Invalid number of arguments `{}` passed to `{}` while expecting `{param_count}` arguments",
+                    values.len(),
+                    caller.display()
+                ),
+            ));
+        }
+        spans.resize(values.len(), call_span);
+        let result = self.call_with_values(caller, function, values, spans, named, call_span);
+        self.flow = Flow::None;
+        result
+    }
+
+    fn set_argument(
+        &mut self,
+        function: &Function,
+        values: &mut Vec<Value>,
+        mask: &mut u32,
+        index: usize,
+        value: Value,
+        param_count: usize,
+    ) {
+        if index > values.len() {
+            let start = values.len();
+            self.fill_optional(function, values, mask, start, index);
+        }
+        if index < param_count {
+            *mask |= 1u32.wrapping_shl(index as u32);
+        }
+        if function.var_params() == VarParams::LastParameter && param_count > 0 && index >= param_count - 1 {
+            let last = param_count - 1;
+            if values.len() <= last {
+                values.resize(last + 1, Value::Null);
+            }
+            let rest = match &values[last] {
+                Value::Array(a) => a.clone(),
+                _ => {
+                    let a = self.new_array(Vec::new());
+                    values[last] = Value::Array(a.clone());
+                    a
+                }
+            };
+            let _ = rest.push(value);
+        } else {
+            if values.len() <= index {
+                values.resize(index + 1, Value::Null);
+            }
+            values[index] = value;
+        }
+    }
+
+    fn fill_optional(
+        &mut self,
+        function: &Function,
+        values: &mut Vec<Value>,
+        mask: &mut u32,
+        start: usize,
+        end: usize,
+    ) {
+        let count = function.param_count();
+        if count == 0 {
+            return;
+        }
+        let max_index = count - 1;
+        let end = end.min(max_index);
+        let rest_index = (function.var_params() == VarParams::LastParameter).then_some(max_index);
+        for i in start..=end {
+            if values.len() <= i {
+                values.resize(i + 1, Value::Null);
+            }
+            if let Some(default) = function.param_default(i) {
+                values[i] = default;
+                *mask |= 1u32.wrapping_shl(i as u32);
+            } else {
+                values[i] = if Some(i) == rest_index { Value::Array(self.new_array(Vec::new())) } else { Value::Null };
+            }
+        }
+    }
+
+    /// Converts an argument per the parameter kind of a host function.
+    fn convert_arg(&mut self, span: Span, value: Value, kind: ParamKind) -> Result<Value> {
+        let unable = |value: &Value, to: &str| {
+            RuntimeError::new(span, format!("Unable to convert type `{}` to `{to}`", value.type_name()))
+        };
+        Ok(match kind {
+            ParamKind::Any => value,
+            ParamKind::String | ParamKind::OptionalString => match value {
+                Value::String(_) | Value::Null => value,
+                other => match self.to_string(&other)? {
+                    Some(s) => Value::from(s),
+                    None => Value::Null,
+                },
+            },
+            ParamKind::Int => Value::Int(i64::from(convert::to_int(span, &value)?)),
+            ParamKind::Long => match &value {
+                Value::Null => Value::Int(0),
+                Value::String(_)
+                | Value::Array(_)
+                | Value::Object(_)
+                | Value::Function(_)
+                | Value::Range(_)
+                | Value::DateTime(_)
+                | Value::TimeSpan(_)
+                | Value::Empty => return Err(unable(&value, "long")),
+                other => Value::Int(convert::to_long(span, other).map_err(|_| unable(other, "long"))?),
+            },
+            ParamKind::Double => match &value {
+                Value::Null => Value::Double(0.0),
+                Value::Bool(_)
+                | Value::Int(_)
+                | Value::BigInt(_)
+                | Value::Double(_)
+                | Value::Float(_)
+                | Value::Decimal(_) => Value::Double(convert::to_double_opt(&value).unwrap_or(0.0)),
+                other => return Err(unable(other, "double")),
+            },
+            ParamKind::Bool => Value::Bool(convert::to_bool(&value)),
+            // `TemplateContext.ToList`: lists pass through, any other
+            // enumerable is copied (strings by character, objects by
+            // key/value pair).
+            ParamKind::List => match value {
+                Value::Null | Value::Array(_) => value,
+                Value::Range(r) => {
+                    let items = self.materialize_range(span, &r)?;
+                    Value::Array(self.new_array(items))
+                }
+                Value::String(s) => {
+                    Value::Array(self.new_array(s.chars().map(|c| Value::from(c.to_string())).collect()))
+                }
+                Value::Object(o) => {
+                    let pairs = o
+                        .entries()
+                        .into_iter()
+                        .map(|(key, value)| {
+                            let pair = self.new_object();
+                            pair.insert("key", Value::String(key));
+                            pair.insert("value", value);
+                            Value::Object(pair)
+                        })
+                        .collect();
+                    Value::Array(self.new_array(pairs))
+                }
+                Value::Empty => Value::Array(self.new_array(Vec::new())),
+                _ => {
+                    return Err(RuntimeError::new(
+                        span,
+                        "Unexpected list value. Expecting an array, list or iterator. Unable to convert to a list.",
+                    ));
+                }
+            },
+            ParamKind::Enumerable => match value {
+                Value::Null | Value::Array(_) | Value::Range(_) | Value::String(_) | Value::Object(_) => value,
+                other => return Err(unable(&other, "IEnumerable")),
+            },
+            ParamKind::Dictionary => match value {
+                Value::Null | Value::Object(_) => value,
+                other => return Err(unable(&other, "IDictionary<string, Object>")),
+            },
+            ParamKind::Object => match value {
+                Value::Null | Value::Object(_) | Value::Empty => value,
+                other => return Err(unable(&other, "object")),
+            },
+            ParamKind::Function => match value {
+                Value::Null | Value::Function(_) => value,
+                other => return Err(unable(&other, "function")),
+            },
+            ParamKind::DateTime => match value {
+                Value::Null | Value::DateTime(_) => value,
+                other => return Err(unable(&other, "DateTime")),
+            },
+            ParamKind::TimeSpan => match value {
+                Value::Null | Value::TimeSpan(_) => value,
+                other => return Err(unable(&other, "TimeSpan")),
+            },
+        })
+    }
+
+    fn call_with_values(
+        &mut self,
+        caller: Caller<'_>,
+        function: &Function,
+        values: Vec<Value>,
+        spans: Vec<Span>,
+        named: Option<Object>,
+        call_span: Span,
+    ) -> Result<Value> {
+        let block = self.block_delegates.pop();
+        let caller_span = caller.span();
+        self.enter_recursive(caller_span, &|| caller.display())?;
+        let result = match &*function.0 {
+            FunctionKind::Host(host) => {
+                check_non_null(function, &host.signature, &values, caller_span)?;
+                let mut args = Args::new(values, spans, named, call_span);
+                let source = self.source.clone();
+                host.invoke(self, &mut args)
+                    .map_err(|e| relocate_argument_error(function, &args, e).at(call_span).in_source(&source))
+            }
+            FunctionKind::Script { decl } => {
+                let decl = decl.clone();
+                self.invoke_script(function, &decl, values, named, block)
+            }
+            FunctionKind::Block { .. } => Ok(Value::Null),
+        };
+        self.exit_recursive();
+        result
+    }
+
+    fn invoke_script(
+        &mut self,
+        function: &Function,
+        decl: &Arc<FunctionDecl>,
+        values: Vec<Value>,
+        named: Option<Object>,
+        block: Option<Function>,
+    ) -> Result<Value> {
+        let vars = decl.params.as_ref().map(|_| Object::new());
+        self.push_function(vars.clone(), !decl.is_anonymous());
+        let previous_source = std::mem::replace(&mut self.source, decl.source.clone());
+        let result = (|| {
+            if let Some(name) = &decl.name
+                && name.scope == VariableScope::Local
+            {
+                self.set_variable(name, Value::Function(function.clone()), false)?;
+            }
+            let arguments = self.new_array(values.clone());
+            if let Some(named) = &named {
+                for (k, v) in named.entries() {
+                    let _ = arguments.set_member(&k, v);
+                }
+            }
+            arguments.set_readonly(true);
+            let args_var = Variable::new("", VariableScope::Local, decl.span);
+            self.set_variable(&args_var, Value::Array(arguments), true)?;
+            if let (Some(vars), Some(params)) = (&vars, &decl.params) {
+                for (i, param) in params.iter().enumerate() {
+                    let _ = vars.set(param.name.name.clone(), values.get(i).cloned().unwrap_or_default());
+                }
+            }
+            if let Some(block) = block {
+                let block_var = Variable::new("$", VariableScope::Local, decl.span);
+                self.set_variable(&block_var, Value::Function(block), true)?;
+            }
+            match &decl.body {
+                FunctionBody::Block(body) => self.eval_block(body),
+                FunctionBody::Expr(stmt) => self.eval_stmt(stmt),
+            }
+        })();
+        self.source = previous_source;
+        self.pop_function();
+        result.map_err(|e| e.in_source(&decl.source))
+    }
+}
+
+fn has_null_conditional(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Member(m) => m.optional || has_null_conditional(&m.target),
+        ExprKind::Index(i) => has_null_conditional(&i.target),
+        _ => false,
+    }
+}
+
+/// The members the reference engine's accessors expose on non-object
+/// values, in its enumeration order (`object.keys`, `array.map`).
+pub fn builtin_member_names(value: &Value) -> &'static [&'static str] {
+    match value {
+        Value::String(_) | Value::Array(_) | Value::Range(_) => &["size"],
+        Value::DateTime(_) => &[
+            "date",
+            "day",
+            "day_of_week",
+            "day_of_year",
+            "hour",
+            "kind",
+            "millisecond",
+            "microsecond",
+            "nanosecond",
+            "minute",
+            "month",
+            "second",
+            "ticks",
+            "time_of_day",
+            "year",
+        ],
+        Value::TimeSpan(_) => &[
+            "ticks",
+            "days",
+            "hours",
+            "milliseconds",
+            "microseconds",
+            "nanoseconds",
+            "minutes",
+            "seconds",
+            "total_days",
+            "total_hours",
+            "total_milliseconds",
+            "total_microseconds",
+            "total_nanoseconds",
+            "total_minutes",
+            "total_seconds",
+        ],
+        _ => &[],
+    }
+}
+
+/// Members of a date (.NET `DateTime` properties, snake_case).
+pub fn datetime_member(d: DateTime, name: &str) -> Option<Value> {
+    Some(match name {
+        "year" => Value::from(d.year()),
+        "month" => Value::from(d.month()),
+        "day" => Value::from(d.day()),
+        "hour" => Value::from(d.hour()),
+        "minute" => Value::from(d.minute()),
+        "second" => Value::from(d.second()),
+        "millisecond" => Value::from(d.millisecond()),
+        "day_of_year" => Value::from(d.day_of_year()),
+        "day_of_week" => Value::from(d.day_of_week()),
+        "kind" => Value::from(if d == DateTime::MIN { "Unspecified" } else { "Local" }),
+        "microsecond" => Value::from((d.ticks() / 10) % 1000),
+        "nanosecond" => Value::from((d.ticks() % 10) * 100),
+        "ticks" => Value::from(d.ticks()),
+        "date" => Value::DateTime(d.date()),
+        "time_of_day" => Value::TimeSpan(d.time_of_day()),
+        _ => return None,
+    })
+}
+
+/// Members of a time span (.NET `TimeSpan` properties, snake_case).
+pub fn timespan_member(t: TimeSpan, name: &str) -> Option<Value> {
+    Some(match name {
+        "days" => Value::from(t.days()),
+        "hours" => Value::from(t.hours()),
+        "minutes" => Value::from(t.minutes()),
+        "seconds" => Value::from(t.seconds()),
+        "milliseconds" => Value::from(t.milliseconds()),
+        "microseconds" => Value::from((t.ticks / 10) % 1000),
+        "nanoseconds" => Value::from((t.ticks % 10) * 100),
+        "total_microseconds" => Value::Double(t.ticks as f64 / 10.0),
+        "total_nanoseconds" => Value::Double(t.ticks as f64 * 100.0),
+        "ticks" => Value::from(t.ticks),
+        "total_days" => Value::Double(t.total_days()),
+        "total_hours" => Value::Double(t.total_hours()),
+        "total_minutes" => Value::Double(t.total_minutes()),
+        "total_seconds" => Value::Double(t.total_seconds()),
+        "total_milliseconds" => Value::Double(t.total_milliseconds()),
+        _ => return None,
+    })
+}
+
+/// The reference engine's `ArgumentOutOfRangeException` for an argument past
+/// the last parameter of a host function.
+fn surplus_argument(span: Span, param_count: usize) -> RuntimeError {
+    RuntimeError::new(span, format!("Argument index must be < {param_count} (Parameter 'index')"))
+}
+
+/// The reference engine reports an `ArgumentException` raised by a host
+/// function at the argument its `ParamName` designates, when that argument
+/// was passed (`... (Parameter 'name')`).
+fn relocate_argument_error(function: &Function, args: &Args, error: RuntimeError) -> RuntimeError {
+    if error.span() != args.span() {
+        return error;
+    }
+    let Some(name) = error
+        .message()
+        .strip_suffix("')")
+        .and_then(|m| m.rsplit_once("(Parameter '"))
+        .map(|(_, name)| name.to_string())
+    else {
+        return error;
+    };
+    // .NET parameter names are camelCase (`startIndex`); builtins declare
+    // them in snake_case.
+    let index = function.param_index(&name).or_else(|| function.param_index(&camel_to_snake(&name)));
+    match index {
+        Some(index) if index < args.passed() => error.relocate(args.arg_span(index)),
+        _ => error,
+    }
+}
+
+/// Rejects `null` for non-nullable reference parameters, as the reference
+/// engine's generated invokers do (in parameter order, at the call).
+fn check_non_null(function: &Function, signature: &Signature, values: &[Value], span: Span) -> Result<()> {
+    for (param, value) in signature.params.iter().zip(values) {
+        if !param.nullable && value.is_null() {
+            let name = function.name();
+            let short = name.rsplit('.').next().unwrap_or(&name);
+            return Err(RuntimeError::new(
+                span,
+                format!("Argument `{}` cannot be null for function `{}`.", param.name, dotnet_method_name(short)),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The .NET method name behind a builtin (`index_of` -> `IndexOf`).
+fn dotnet_method_name(name: &str) -> String {
+    name.split('_')
+        .map(|part| {
+            let mut chars = part.chars();
+            chars.next().map(|c| c.to_ascii_uppercase().to_string() + chars.as_str()).unwrap_or_default()
+        })
+        .collect()
+}
+
+/// `startIndex` -> `start_index`.
+fn camel_to_snake(name: &str) -> String {
+    let mut out = String::with_capacity(name.len() + 4);
+    for c in name.chars() {
+        if c.is_ascii_uppercase() {
+            out.push('_');
+            out.push(c.to_ascii_lowercase());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// What a `for` or `tablerow` loop enumerates.
+enum LoopSource {
+    Array(Array),
+    Range(Range),
+    Chars(Vec<char>),
+    Object(Object),
+}
+
+impl LoopSource {
+    fn len(&self) -> usize {
+        match self {
+            LoopSource::Array(a) => a.len(),
+            LoopSource::Range(r) => r.len(),
+            LoopSource::Chars(c) => c.len(),
+            LoopSource::Object(o) => o.len(),
+        }
+    }
+
+    /// Item `index`, read from the collection as it is now.
+    fn get(&self, ctx: &mut Context<'_>, index: usize) -> Option<Value> {
+        match self {
+            LoopSource::Array(a) => a.get(index),
+            LoopSource::Range(r) => r.get(index),
+            LoopSource::Chars(c) => c.get(index).map(|c| Value::from(c.to_string())),
+            LoopSource::Object(o) => o.entry_at(index).map(|(key, value)| pair_value(ctx, key, value)),
+        }
+    }
+
+    fn version(&self) -> Option<u64> {
+        match self {
+            LoopSource::Array(a) => Some(a.version()),
+            LoopSource::Object(o) => Some(o.version()),
+            LoopSource::Range(_) | LoopSource::Chars(_) => None,
+        }
+    }
+}
+
+/// A `{key, value}` object for one member of an enumerated object.
+fn pair_value(ctx: &mut Context<'_>, key: Arc<str>, value: Value) -> Value {
+    let pair = ctx.new_object();
+    pair.insert("key", Value::String(key));
+    pair.insert("value", value);
+    Value::Object(pair)
+}
+
+/// A loop source with `offset`, `reversed` and `limit` applied the way the
+/// reference engine applies them, by wrapping the collection in LINQ
+/// `Skip`, `Reverse` and `Take`:
+///
+/// - with no option, arrays and objects are enumerated directly, so
+///   changing them in the loop body makes the next step fail;
+/// - `offset` and `limit` read an array live by index (LINQ's list
+///   partition) without that check; objects keep it;
+/// - `reversed` buffers the selected items when the loop starts.
+///
+/// Nothing is copied up front beyond what `reversed` buffers: ranges
+/// compute their values on demand, so `for i in 1..5000000000 limit: 5` does
+/// five steps of work.
+struct LoopWindow {
+    items: LoopItems,
+    /// Number of items when the loop starts (`for.length`).
+    initial_len: usize,
+}
+
+enum LoopItems {
+    /// Items buffered by `reversed`, in visiting order.
+    Buffer(Vec<Value>),
+    /// An immutable source (range, string) read by index.
+    Fixed { source: LoopSource, start: usize, len: usize, reversed: bool },
+    /// A collection read live: item `k` is `source[skip + k]`.
+    Live { source: LoopSource, skip: usize, take: Option<usize>, version: Option<u64> },
+}
+
+impl LoopWindow {
+    fn new(ctx: &mut Context<'_>, source: LoopSource, offset: i64, limit: i64, reversed: bool) -> Self {
+        let skip = usize::try_from(offset.max(0)).unwrap_or(usize::MAX);
+        let take = (limit > 0).then(|| usize::try_from(limit).unwrap_or(usize::MAX));
+        let total = source.len();
+        let remaining = total.saturating_sub(skip);
+        let initial_len = take.map_or(remaining, |t| t.min(remaining));
+        // `Reverse` visits `items[skip..]` backwards, and `Take` keeps the
+        // first `limit` of those: the window `total - len..total`.
+        let window_start = total - initial_len;
+        let items = match source {
+            LoopSource::Range(_) | LoopSource::Chars(_) => {
+                let start = if reversed { window_start } else { skip.min(total) };
+                LoopItems::Fixed { source, start, len: initial_len, reversed }
+            }
+            LoopSource::Array(a) if reversed => {
+                let mut items = a.to_vec_range(window_start..total);
+                items.reverse();
+                LoopItems::Buffer(items)
+            }
+            LoopSource::Object(o) if reversed => {
+                let entries = o.entries();
+                let mut items = Vec::with_capacity(initial_len);
+                for (key, value) in entries.into_iter().skip(window_start).rev() {
+                    items.push(pair_value(ctx, key, value));
+                }
+                LoopItems::Buffer(items)
+            }
+            source => {
+                // Arrays are only checked when enumerated directly; objects
+                // are never a list, so `Skip`/`Take` still enumerate them.
+                let checked = matches!(source, LoopSource::Object(_)) || (skip == 0 && take.is_none());
+                let version = if checked { source.version() } else { None };
+                LoopItems::Live { source, skip, take, version }
+            }
+        };
+        LoopWindow { items, initial_len }
+    }
+
+    /// The `k`-th item the loop visits, or `None` past the end.
+    fn get(&self, ctx: &mut Context<'_>, k: usize) -> Option<Value> {
+        match &self.items {
+            LoopItems::Buffer(items) => items.get(k).cloned(),
+            LoopItems::Fixed { source, start, len, reversed } => {
+                if k >= *len {
+                    return None;
+                }
+                source.get(ctx, if *reversed { start + len - 1 - k } else { start + k })
+            }
+            LoopItems::Live { source, skip, take, .. } => {
+                if take.is_some_and(|t| k >= t) {
+                    return None;
+                }
+                source.get(ctx, skip.checked_add(k)?)
+            }
+        }
+    }
+
+    /// Whether item `k` is the last one, given the collection as it is now.
+    fn is_last(&self, k: usize) -> bool {
+        let len = match &self.items {
+            LoopItems::Buffer(items) => items.len(),
+            LoopItems::Fixed { len, .. } => *len,
+            LoopItems::Live { source, skip, take, .. } => {
+                let remaining = source.len().saturating_sub(*skip);
+                take.map_or(remaining, |t| t.min(remaining))
+            }
+        };
+        k + 1 >= len
+    }
+
+    /// Whether moving on after item `k` fails because the body changed a
+    /// directly enumerated collection. `Take` stops without moving the
+    /// source once `limit` items were visited.
+    fn modified(&self, k: usize) -> bool {
+        match &self.items {
+            LoopItems::Live { source, take, version: Some(version), .. } => {
+                !take.is_some_and(|t| k + 1 >= t) && source.version() != Some(*version)
+            }
+            _ => false,
+        }
+    }
+}

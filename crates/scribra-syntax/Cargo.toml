@@ -1,0 +1,35 @@
+[package]
+name = "scribra-syntax"
+description = "Lexer, parser, AST and diagnostics for the Scribra template and scripting language"
+readme = "../../README.md"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[features]
+default = []
+serde = ["dep:serde"]
+
+[dependencies]
+num-bigint.workspace = true
+num-traits.workspace = true
+rust_decimal.workspace = true
+serde = { workspace = true, optional = true }
+
+[dev-dependencies]
+proptest.workspace = true
+insta.workspace = true
+
+# Native stack growth (segmented heap stacks) for deep recursion; see ADR 0014.
+# Not available on wasm, where the address-based stack budget applies instead.
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+stacker.workspace = true
+
+[lints]
+workspace = true

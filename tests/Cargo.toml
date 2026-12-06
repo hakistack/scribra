@@ -1,0 +1,26 @@
+[package]
+name = "scribra-tests"
+description = "Compatibility, differential, security and integration tests for Scribra"
+publish = false
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+scribra = { workspace = true, features = ["serde", "stdlib", "fs"] }
+scribra-syntax.workspace = true
+scribra-runtime.workspace = true
+serde = { workspace = true }
+serde_json.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true
