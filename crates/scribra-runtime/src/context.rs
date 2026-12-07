@@ -14,6 +14,7 @@
 //! * a stack of **local contexts** for `$` variables;
 //! * each context also has a stack of **loop stores** for loop variables.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
@@ -60,6 +61,9 @@ pub struct Environment {
     /// their writable members (like `date.format`) without affecting other
     /// renders. Every other builtin object stays shared and frozen.
     pub per_render_namespaces: Vec<Arc<str>>,
+    /// Compiled included templates kept across renders, for loaders whose
+    /// content never changes (`None`: each render loads its includes).
+    pub include_cache: Option<Arc<crate::include::IncludeCache>>,
 }
 
 impl fmt::Debug for Environment {
@@ -85,6 +89,7 @@ impl Default for Environment {
             date_formatter: None,
             include_parser_options: ParserOptions::default(),
             per_render_namespaces: Vec::new(),
+            include_cache: None,
         }
     }
 }
@@ -106,8 +111,230 @@ pub enum Flow {
 #[derive(Debug, Default)]
 struct VarCtx {
     local: Option<Object>,
-    loops: Vec<Object>,
+    loops: Vec<LoopStore>,
     hide_parent: bool,
+}
+
+/// The variables of one loop level: the loop variable and the `for`,
+/// `tablerow` or `while` state. They belong to the render and are never
+/// shared or handed to a template as a collection, so they need no lock:
+/// a variable read inside a loop, found here or not, takes none.
+#[derive(Debug, Default)]
+struct LoopStore {
+    vars: Vec<(Arc<str>, Value)>,
+    /// The loop state object, written lazily ([`LoopState`]).
+    state: RefCell<Option<LoopState>>,
+}
+
+/// A loop's state object (`for`, `tablerow`, `while`) and the members of
+/// the current iteration. Until a template first reads the state variable
+/// the members are only kept here, so a loop whose body never names `for`
+/// writes nothing to it. The first read writes them; from then on every
+/// iteration writes them as it starts, since the object may be held
+/// elsewhere (`x = for`). Nothing reaches the object without reading the
+/// variable first, so no one can see the deferred values.
+#[derive(Debug)]
+struct LoopState {
+    /// Position of the state variable in [`LoopStore::vars`].
+    slot: usize,
+    object: Object,
+    pending: Option<LoopMembers>,
+    /// The object's version once the members are in place, for
+    /// [`Object::overwrite_at`].
+    shape: Option<u64>,
+    read: bool,
+}
+
+/// The members a loop iteration sets on its state object, kept as plain
+/// numbers until they are written (nothing to drop when an iteration
+/// replaces the pending ones).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct LoopMembers {
+    pub(crate) index: i64,
+    pub(crate) last: bool,
+    pub(crate) rindex: i64,
+    pub(crate) changed: bool,
+    /// `tablerow`: the column (`col`, `col0`) and whether it is the last.
+    pub(crate) column: Option<(i64, bool)>,
+}
+
+impl LoopMembers {
+    /// `index`, `first`, `even`, `odd`, `last`, `rindex`, `changed`.
+    fn step(&self) -> [Value; 7] {
+        let index = self.index;
+        [
+            Value::Int(index),
+            Value::Bool(index == 0),
+            Value::Bool(index % 2 == 0),
+            Value::Bool(index % 2 == 1),
+            Value::Bool(self.last),
+            Value::Int(self.rindex),
+            Value::Bool(self.changed),
+        ]
+    }
+
+    /// Writes the members: one lock, and, after the first time, no key
+    /// compared or allocated while the members sit after `length`, in this
+    /// order, as the first write put them.
+    fn write(self, object: &Object, shape: &mut Option<u64>) {
+        let step = match *shape {
+            Some(version) => object.overwrite_at(version, 1, self.step()).err(),
+            None => Some(self.step()),
+        };
+        if let Some([index, first, even, odd, last, rindex, changed]) = step {
+            object.insert_many([
+                ("index", index),
+                ("first", first),
+                ("even", even),
+                ("odd", odd),
+                ("last", last),
+                ("rindex", rindex),
+                ("changed", changed),
+            ]);
+            *shape = Some(object.version());
+        }
+        if let Some((column, column_last)) = self.column {
+            object.insert_many([
+                ("col", Value::Int(column)),
+                ("col0", Value::Int(column)),
+                ("col_first", Value::Bool(column == 0)),
+                ("col_last", Value::Bool(column_last)),
+            ]);
+            *shape = Some(object.version());
+        }
+    }
+}
+
+impl LoopStore {
+    #[inline]
+    fn get(&self, name: &str) -> Option<&Value> {
+        let slot = self.vars.iter().position(|(k, _)| {
+            k.len() == name.len() && k.as_bytes().first() == name.as_bytes().first() && **k == *name
+        })?;
+        self.flush_state(slot);
+        Some(&self.vars[slot].1)
+    }
+
+    /// Writes the deferred members when `slot` holds the state variable.
+    #[inline]
+    fn flush_state(&self, slot: usize) {
+        let mut state = self.state.borrow_mut();
+        if let Some(state) = state.as_mut()
+            && state.slot == slot
+        {
+            state.read = true;
+            if let Some(members) = state.pending.take() {
+                members.write(&state.object, &mut state.shape);
+            }
+        }
+    }
+
+    /// Sets a variable; `true` when the name is new to this store.
+    fn set(&mut self, name: &Arc<str>, value: Value) -> bool {
+        match self.vars.iter_mut().find(|(k, _)| **k == **name) {
+            Some((_, slot)) => {
+                *slot = value;
+                false
+            }
+            None => {
+                self.vars.push((Arc::clone(name), value));
+                true
+            }
+        }
+    }
+}
+
+/// Global variables found in a sealed scope object (the builtins, the host
+/// globals), remembered per render so that the next read of `string` or of
+/// a host function skips the scopes above.
+///
+/// An entry stays valid while the scopes above the one holding the name
+/// still lack it:
+/// - the chain of scopes and the names of the loop stores are those of
+///   the lookup: [`Context`]'s `scope_epoch`, bumped when a scope is pushed
+///   or popped and when a loop store gains a name;
+/// - the writable scope objects passed on the way still have the members
+///   they had: their [`Object::stamp`], which every added or removed member
+///   changes.
+///
+/// The value itself never changes: it is a member of a sealed object.
+#[derive(Default)]
+struct ScopeCache {
+    slots: Vec<Option<CachedVariable>>,
+}
+
+/// Entries of the [`ScopeCache`], indexed by the address of the name (each
+/// name in a compiled template is one `Arc<str>`; an entry keeps its name
+/// alive, so the address cannot be reused while it is cached).
+const SCOPE_CACHE_SLOTS: usize = 32;
+
+/// Writable scope objects a cached lookup may pass (more: not cached).
+const SCOPE_CACHE_ABOVE: usize = 3;
+
+struct CachedVariable {
+    name: Arc<str>,
+    epoch: u64,
+    /// The writable scope objects above the holder, each with its stamp
+    /// when the name was looked for there and was missing.
+    above: [Option<(Object, u64)>; SCOPE_CACHE_ABOVE],
+    /// The sealed scope object holding the name, and the value.
+    scope: Object,
+    value: Value,
+}
+
+impl ScopeCache {
+    fn slot(name: &Arc<str>) -> usize {
+        (Arc::as_ptr(name).cast::<u8>() as usize >> 3) % SCOPE_CACHE_SLOTS
+    }
+
+    /// The cached scope and value of `name`, when still valid.
+    #[inline]
+    fn get(&self, name: &Arc<str>, epoch: u64) -> Option<(&Object, &Value)> {
+        let entry = self.slots.get(Self::slot(name))?.as_ref()?;
+        if !Arc::ptr_eq(&entry.name, name) || entry.epoch != epoch {
+            return None;
+        }
+        let unchanged = entry.above.iter().flatten().all(|(object, stamp)| object.stamp() == *stamp);
+        unchanged.then_some((&entry.scope, &entry.value))
+    }
+
+    fn insert(&mut self, entry: CachedVariable) {
+        if self.slots.is_empty() {
+            self.slots.resize_with(SCOPE_CACHE_SLOTS, || None);
+        }
+        let slot = Self::slot(&entry.name);
+        self.slots[slot] = Some(entry);
+    }
+
+    fn clear(&mut self) {
+        self.slots.clear();
+    }
+}
+
+/// The writable scope objects a global lookup passed (see [`ScopeCache`]).
+#[derive(Default)]
+struct Passed<'a> {
+    objects: [Option<(&'a Object, u64)>; SCOPE_CACHE_ABOVE],
+    count: usize,
+    /// More than [`SCOPE_CACHE_ABOVE`]: the lookup is not cached.
+    overflow: bool,
+}
+
+impl<'a> Passed<'a> {
+    /// Records `object` before it is searched (its stamp first, so a
+    /// member added after the search changes it).
+    fn record(&mut self, object: &'a Object) {
+        if self.count == SCOPE_CACHE_ABOVE {
+            self.overflow = true;
+            return;
+        }
+        self.objects[self.count] = Some((object, object.stamp()));
+        self.count += 1;
+    }
+
+    fn owned(&self) -> [Option<(Object, u64)>; SCOPE_CACHE_ABOVE] {
+        self.objects.map(|o| o.map(|(object, stamp)| (object.clone(), stamp)))
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -126,11 +353,18 @@ struct LoopFrame {
 /// are several times larger.
 pub const DEFAULT_STACK_BUDGET: usize = if cfg!(debug_assertions) { 2 << 20 } else { 512 << 10 };
 
+/// Smallest registry length at which dead collections are dropped.
+const ALLOCATED_COMPACT_MIN: usize = 1024;
+
 /// Default [`Context::max_native_depth`]: nested evaluation frames allowed
 /// before "near to stack overflow" is reported. Far above what the default
 /// recursion limit (100 calls) reaches; it bounds the heap-allocated stack
 /// segments when limits are disabled.
 pub const DEFAULT_MAX_NATIVE_DEPTH: u32 = 10_000;
+
+/// Evaluation frames per native stack check (see
+/// [`Context::needs_stack_check`]).
+const STACK_CHECK_INTERVAL: u32 = 4;
 
 /// Mutable state of one render.
 pub struct Context<'o> {
@@ -156,8 +390,14 @@ pub struct Context<'o> {
 
     globals: Vec<VarCtx>,
     host_global_count: usize,
+    /// The per-render copies of the writable builtin namespaces, a global
+    /// scope right over the builtins (see [`Context::new`]).
+    per_render: Option<Object>,
     functions: Vec<VarCtx>,
     locals: Vec<VarCtx>,
+    /// Bumped when the chain of global scopes changes (see [`ScopeCache`]).
+    scope_epoch: u64,
+    scope_cache: RefCell<ScopeCache>,
 
     pub(crate) flow: Flow,
     loops: Vec<LoopFrame>,
@@ -165,10 +405,13 @@ pub struct Context<'o> {
     loop_step: u64,
     call_depth: u32,
     pub(crate) include_depth: u32,
+    /// Argument vectors of finished calls, reused by the next ones: a call
+    /// is hot, and allocating two vectors per call showed in profiles.
+    arg_buffers: Vec<(Vec<Value>, Vec<Span>)>,
 
     sink: Box<dyn Output + 'o>,
     captures: Vec<String>,
-    pub(crate) current_indent: Option<Arc<str>>,
+    pub(crate) current_indent: Option<Indent>,
     pub(crate) previous_text_was_newline: bool,
     output_len: usize,
     output_ellipsis: bool,
@@ -178,10 +421,20 @@ pub struct Context<'o> {
     compare_level: u32,
 
     pub(crate) source: SourceFile,
+    /// A placeholder swapped into `source` while a text statement borrows the
+    /// current source, so writing template text does not touch the shared
+    /// source's reference count (see `eval_stmt_inner`).
+    pub(crate) spare_source: Option<SourceFile>,
+    /// Names the interpreter creates over and over (`""` for the arguments
+    /// array, `"$"` for a call's block, `"key"` and `"value"` for the pairs
+    /// of an object loop), allocated once per render.
+    special_names: [Option<Arc<str>>; 4],
     pub(crate) block_delegates: Vec<Function>,
     pub(crate) case_values: Vec<Value>,
     pub(crate) template_cache: HashMap<String, Arc<Page>>,
     allocated: Vec<WeakCollection>,
+    /// Length of `allocated` at which dead entries are dropped next.
+    allocated_compact_at: usize,
     roots: Vec<Value>,
     /// Per-render storage for builtins that keep state (`array.cycle`).
     pub state: HashMap<String, Value>,
@@ -203,9 +456,78 @@ fn near_stack_overflow(span: Span) -> RuntimeError {
     RuntimeError::limit(span, "Exceeding recursive depth limit, near to stack overflow")
 }
 
+/// Formats an integer in `buf` (decimal, a leading `-` when negative), the
+/// same text as `i64::to_string`.
+fn format_i64(value: i64, buf: &mut [u8; 20]) -> &str {
+    let mut n = value.unsigned_abs();
+    let mut start = buf.len();
+    loop {
+        start -= 1;
+        buf[start] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    if value < 0 {
+        start -= 1;
+        buf[start] = b'-';
+    }
+    // only ASCII digits and '-' were written
+    std::str::from_utf8(&buf[start..]).unwrap_or_default()
+}
+
 /// UTF-16 length, the unit of the reference engine's string limits.
 pub fn utf16_len(text: &str) -> usize {
     if text.is_ascii() { text.len() } else { text.chars().map(char::len_utf16).sum() }
+}
+
+/// The indentation written after each newline of an indented `{{ }}`
+/// (auto-indent). Short indents (the usual few spaces or tabs) are copied
+/// inline, so tracking the indentation statement by statement does not
+/// touch the reference count of the syntax tree's string, which every
+/// thread rendering the template shares.
+#[derive(Clone, Debug)]
+pub(crate) enum Indent {
+    Inline { len: u8, bytes: [u8; INLINE_INDENT] },
+    Shared(Arc<str>),
+}
+
+const INLINE_INDENT: usize = 22;
+
+impl Indent {
+    pub(crate) fn new(text: &Arc<str>) -> Self {
+        if text.len() <= INLINE_INDENT {
+            let mut bytes = [0u8; INLINE_INDENT];
+            bytes[..text.len()].copy_from_slice(text.as_bytes());
+            Indent::Inline { len: text.len() as u8, bytes }
+        } else {
+            Indent::Shared(text.clone())
+        }
+    }
+
+    pub(crate) fn as_str(&self) -> &str {
+        match self {
+            // a copy of a whole `str`: always valid UTF-8
+            Indent::Inline { len, bytes } => std::str::from_utf8(&bytes[..usize::from(*len)]).unwrap_or(""),
+            Indent::Shared(text) => text,
+        }
+    }
+}
+
+/// A string with its running length in UTF-16 code units, so appending to
+/// it and asking its length never rescan the text.
+#[derive(Default)]
+struct Utf16Buf {
+    text: String,
+    units: usize,
+}
+
+impl Utf16Buf {
+    fn push(&mut self, text: &str, units: usize) {
+        self.text.push_str(text);
+        self.units += units;
+    }
 }
 
 /// Byte index of the prefix of `text` holding at most `units` UTF-16 code
@@ -233,18 +555,21 @@ impl<'o> Context<'o> {
         let options = env.options.clone();
         let limits = env.limits.clone();
         let deadline = Deadline::new(limits.timeout);
-        let builtins = if env.per_render_namespaces.is_empty() {
-            env.builtins.clone()
-        } else {
-            let root = env.builtins.shallow_clone();
+        let placeholder = SourceFile::new("<input>", "");
+        // The writable namespaces (`date`) get a per-render copy, in a
+        // small read-only object over the shared builtins: the builtins
+        // themselves stay shared (sealed, read without a lock) instead of
+        // being copied for every render.
+        let per_render = (!env.per_render_namespaces.is_empty()).then(|| {
+            let overlay = Object::new();
             for name in &env.per_render_namespaces {
-                if let Some(Value::Object(ns)) = root.get(name) {
-                    root.replace_keeping_flags(name, Value::Object(ns.shallow_clone()));
+                if let Some(Value::Object(ns)) = env.builtins.get(name) {
+                    overlay.insert(Arc::clone(name), Value::Object(ns.shallow_clone()));
                 }
             }
-            root.set_readonly(true);
-            root
-        };
+            overlay.seal_shallow();
+            overlay
+        });
         let mut ctx = Context {
             env,
             options,
@@ -259,14 +584,18 @@ impl<'o> Context<'o> {
             enable_output: true,
             globals: Vec::new(),
             host_global_count: 0,
+            per_render: None,
             functions: Vec::new(),
             locals: Vec::new(),
+            scope_epoch: 0,
+            scope_cache: RefCell::new(ScopeCache::default()),
             flow: Flow::None,
             loops: Vec::new(),
             loop_depth: 0,
             loop_step: 0,
             call_depth: 0,
             include_depth: 0,
+            arg_buffers: Vec::new(),
             sink,
             captures: Vec::new(),
             current_indent: None,
@@ -276,15 +605,22 @@ impl<'o> Context<'o> {
             tostr_level: 0,
             tostr_len: 0,
             compare_level: 0,
-            source: SourceFile::new("<input>", ""),
+            source: placeholder.clone(),
+            spare_source: Some(placeholder),
+            special_names: [None, None, None, None],
             block_delegates: Vec::new(),
             case_values: Vec::new(),
             template_cache: HashMap::new(),
             allocated: Vec::new(),
+            allocated_compact_at: ALLOCATED_COMPACT_MIN,
             roots: Vec::new(),
             state: HashMap::new(),
         };
-        ctx.push_global(builtins);
+        ctx.push_global(ctx.env.builtins.clone());
+        if let Some(overlay) = per_render.clone() {
+            ctx.push_global_only(overlay);
+        }
+        ctx.per_render = per_render;
         ctx
     }
 
@@ -324,11 +660,44 @@ impl<'o> Context<'o> {
     // Allocation registry (cycle breaking, ADR 0008)
     // ------------------------------------------------------------------
 
+    /// The local variable holding a call's arguments (`$`, name `""`), or its
+    /// block (`$$`... name `"$"`) when `block` is set.
+    pub(crate) fn special_variable(&mut self, block: bool, span: Span) -> Variable {
+        let name = if block { self.special_name(1, "$") } else { self.special_name(0, "") };
+        Variable { name, scope: VariableScope::Local, span }
+    }
+
+    fn special_name(&mut self, slot: usize, text: &'static str) -> Arc<str> {
+        self.special_names[slot].get_or_insert_with(|| Arc::from(text)).clone()
+    }
+
+    /// A `{key, value}` object, the item of a loop over an object.
+    pub fn new_pair(&mut self, key: Arc<str>, value: Value) -> Value {
+        let pair = self.new_object();
+        let (key_name, value_name) = (self.special_name(2, "key"), self.special_name(3, "value"));
+        pair.insert(key_name, Value::String(key));
+        pair.insert(value_name, value);
+        Value::Object(pair)
+    }
+
+    /// Registers a collection created by this render. Dead entries are
+    /// dropped whenever the registry doubles, so a render that creates many
+    /// short-lived collections (calls, loops over objects) keeps neither the
+    /// handles nor the memory of collections already freed: a `Weak` keeps
+    /// its allocation until it is dropped.
+    fn register(&mut self, weak: WeakCollection) {
+        if self.allocated.len() >= self.allocated_compact_at {
+            self.allocated.retain(WeakCollection::is_alive);
+            self.allocated_compact_at = (self.allocated.len() * 2).max(ALLOCATED_COMPACT_MIN);
+        }
+        self.allocated.push(weak);
+    }
+
     /// Creates an array owned by this render.
     pub fn new_array(&mut self, items: Vec<Value>) -> Array {
         let array = Array::from_vec(items);
         if self.options.break_cycles {
-            self.allocated.push(array.weak());
+            self.register(array.weak());
         }
         array
     }
@@ -338,7 +707,7 @@ impl<'o> Context<'o> {
     pub fn new_iterator(&mut self, items: Vec<Value>) -> Array {
         let array = Array::new_iterator(items);
         if self.options.break_cycles {
-            self.allocated.push(array.weak());
+            self.register(array.weak());
         }
         array
     }
@@ -347,7 +716,7 @@ impl<'o> Context<'o> {
     pub fn new_object(&mut self) -> Object {
         let object = Object::new();
         if self.options.break_cycles {
-            self.allocated.push(object.weak());
+            self.register(object.weak());
         }
         object
     }
@@ -372,6 +741,8 @@ impl<'o> Context<'o> {
         self.globals.clear();
         self.functions.clear();
         self.locals.clear();
+        self.scope_changed();
+        self.scope_cache.get_mut().clear();
         self.block_delegates.clear();
         let alive: Vec<Value> = self.allocated.drain(..).filter_map(|w| w.upgrade()).collect();
         if alive.is_empty() {
@@ -407,8 +778,23 @@ impl<'o> Context<'o> {
     // ------------------------------------------------------------------
 
     /// Checks cancellation, timeout, instruction budget and stack usage.
+    #[inline]
     pub fn check_abort(&mut self, span: Span) -> Result<()> {
         self.instructions += 1;
+        // the usual case in a few instructions; anything to check (the
+        // budget reached, a poll every 1024 instructions, a stack that
+        // cannot grow) takes the full path
+        let over = matches!(self.limits.max_instructions, Some(max) if self.instructions > max);
+        if over || self.instructions & 0x3ff == 0 || !scribra_syntax::stack::CAN_GROW {
+            return self.check_abort_counted(span);
+        }
+        Ok(())
+    }
+
+    /// [`Self::check_abort`] once the instruction is counted.
+    #[cold]
+    #[inline(never)]
+    fn check_abort_counted(&mut self, span: Span) -> Result<()> {
         if let Some(max) = self.limits.max_instructions
             && self.instructions > max
         {
@@ -446,13 +832,41 @@ impl<'o> Context<'o> {
     /// Enters one nested evaluation frame; pair with
     /// [`Context::leave_native`]. Fails past [`Context::max_native_depth`]
     /// or the address-based [`Context::stack_budget`].
+    #[inline]
     pub fn enter_native(&mut self, span: Span) -> Result<()> {
+        let at_limit = self.max_native_depth != 0 && self.native_depth >= self.max_native_depth;
+        if at_limit || !scribra_syntax::stack::CAN_GROW {
+            return self.enter_native_checked(span);
+        }
+        self.native_depth += 1;
+        Ok(())
+    }
+
+    /// [`Self::enter_native`] at the depth limit, or where the stack cannot
+    /// grow (its address is checked on every frame).
+    #[cold]
+    #[inline(never)]
+    fn enter_native_checked(&mut self, span: Span) -> Result<()> {
         if self.max_native_depth != 0 && self.native_depth >= self.max_native_depth {
             return Err(near_stack_overflow(span));
         }
         self.check_stack(span)?;
         self.native_depth += 1;
         Ok(())
+    }
+
+    /// Whether the frame just entered must check the remaining native stack
+    /// (and move to a new segment when it runs low).
+    ///
+    /// Checking reads a thread-local, which showed in profiles, so only one
+    /// frame in [`STACK_CHECK_INTERVAL`] checks. The frames in between are
+    /// covered by the red zone: measured frames are at most about 3 KiB per
+    /// level in release builds and 17 KiB in debug builds, so the levels
+    /// between two checks use well under the 256 KiB
+    /// [`RED_ZONE`](scribra_syntax::stack::RED_ZONE).
+    #[inline(always)]
+    pub(crate) fn needs_stack_check(&self) -> bool {
+        self.native_depth % STACK_CHECK_INTERVAL == 1
     }
 
     /// Leaves a frame entered with [`Context::enter_native`].
@@ -523,7 +937,21 @@ impl<'o> Context<'o> {
     }
 
     /// Enters a function call or include (recursion budget).
+    #[inline]
     pub fn enter_recursive(&mut self, span: Span, node: &dyn Fn() -> String) -> Result<()> {
+        let limit = self.limits.recursion_limit;
+        if (limit != 0 && self.call_depth >= limit) || !scribra_syntax::stack::CAN_GROW {
+            return self.enter_recursive_checked(span, node);
+        }
+        self.call_depth += 1;
+        Ok(())
+    }
+
+    /// [`Self::enter_recursive`] at the recursion limit, or where the stack
+    /// cannot grow.
+    #[cold]
+    #[inline(never)]
+    fn enter_recursive_checked(&mut self, span: Span, node: &dyn Fn() -> String) -> Result<()> {
         self.check_stack(span)?;
         self.call_depth += 1;
         let limit = self.limits.recursion_limit;
@@ -535,6 +963,27 @@ impl<'o> Context<'o> {
             ));
         }
         Ok(())
+    }
+
+    /// Empty argument vectors for a call, reused when a finished call gave
+    /// some back.
+    pub(crate) fn take_arg_buffers(&mut self, capacity: usize) -> (Vec<Value>, Vec<Span>) {
+        let (mut values, mut spans) = self.arg_buffers.pop().unwrap_or_default();
+        values.reserve(capacity);
+        spans.reserve(capacity);
+        (values, spans)
+    }
+
+    /// Keeps a finished call's argument vectors for the next call (a few,
+    /// and not big ones).
+    pub(crate) fn return_arg_buffers(&mut self, mut values: Vec<Value>, mut spans: Vec<Span>) {
+        const KEEP: usize = 16;
+        const MAX_CAPACITY: usize = 64;
+        if self.arg_buffers.len() < KEEP && values.capacity() <= MAX_CAPACITY && spans.capacity() <= MAX_CAPACITY {
+            values.clear();
+            spans.clear();
+            self.arg_buffers.push((values, spans));
+        }
     }
 
     /// Leaves a function call or include.
@@ -573,13 +1022,12 @@ impl<'o> Context<'o> {
     pub(crate) fn enter_loop(&mut self, span: Span) {
         let owner = self.current_global_ctx_ref();
         self.loops.push(LoopFrame { span, owner });
-        let global_store = Object::new();
         match owner {
-            CtxRef::Global(i) => self.globals[i].loops.push(global_store),
-            CtxRef::Function(i) => self.functions[i].loops.push(global_store),
+            CtxRef::Global(i) => self.globals[i].loops.push(LoopStore::default()),
+            CtxRef::Function(i) => self.functions[i].loops.push(LoopStore::default()),
         }
         if let Some(local) = self.locals.last_mut() {
-            local.loops.push(Object::new());
+            local.loops.push(LoopStore::default());
         }
         self.enter_loop_scope();
     }
@@ -643,6 +1091,7 @@ impl<'o> Context<'o> {
 
     /// Pushes a global object (and a local scope).
     pub fn push_global(&mut self, object: Object) {
+        self.scope_changed();
         self.globals.push(VarCtx { local: Some(object), ..VarCtx::default() });
         self.push_local();
     }
@@ -655,11 +1104,13 @@ impl<'o> Context<'o> {
     }
 
     pub(crate) fn push_global_only(&mut self, object: Object) {
+        self.scope_changed();
         self.globals.push(VarCtx { local: Some(object), ..VarCtx::default() });
     }
 
     pub(crate) fn pop_global_only(&mut self) {
         if self.globals.len() > 1 {
+            self.scope_changed();
             self.globals.pop();
         }
     }
@@ -669,6 +1120,7 @@ impl<'o> Context<'o> {
         if self.globals.len() <= 1 {
             return None;
         }
+        self.scope_changed();
         let g = self.globals.pop();
         self.pop_local();
         g.and_then(|g| g.local)
@@ -680,9 +1132,31 @@ impl<'o> Context<'o> {
     }
 
     /// The builtin object of this render (with its per-render copies of
-    /// writable namespaces such as `date`).
+    /// writable namespaces such as `date`). With such namespaces this builds
+    /// a copy: use [`Self::builtin`] to read one member.
     pub fn builtins(&self) -> Object {
-        self.globals.first().and_then(|g| g.local.clone()).unwrap_or_else(|| self.env.builtins.clone())
+        let Some(per_render) = &self.per_render else {
+            return self.env.builtins.clone();
+        };
+        let root = self.env.builtins.shallow_clone();
+        for (name, value) in per_render.entries() {
+            root.replace_keeping_flags(&name, value);
+        }
+        root.set_readonly(true);
+        root
+    }
+
+    /// A member of this render's builtins: its own copy for a writable
+    /// namespace (`date`), the shared one otherwise.
+    pub fn builtin(&self, name: &str) -> Option<Value> {
+        self.per_render.as_ref().and_then(|o| o.get(name)).or_else(|| self.env.builtins.get(name))
+    }
+
+    /// Invalidates the [`ScopeCache`]: a global scope was pushed or popped,
+    /// or a loop store gained a name.
+    #[inline]
+    fn scope_changed(&mut self) {
+        self.scope_epoch += 1;
     }
 
     pub(crate) fn push_local(&mut self) {
@@ -694,11 +1168,13 @@ impl<'o> Context<'o> {
     }
 
     pub(crate) fn push_function(&mut self, vars: Option<Object>, hide_parent: bool) {
+        self.scope_changed();
         self.functions.push(VarCtx { local: vars, loops: Vec::new(), hide_parent });
         self.push_local();
     }
 
     pub(crate) fn pop_function(&mut self) {
+        self.scope_changed();
         if let Some(f) = self.functions.pop()
             && let Some(vars) = f.local
         {
@@ -720,34 +1196,10 @@ impl<'o> Context<'o> {
         CtxRef::Global(self.globals.len().saturating_sub(1))
     }
 
-    fn lookup_in(ctx: &VarCtx, name: &str) -> Option<Value> {
-        for store in ctx.loops.iter().rev() {
-            if let Some(v) = store.get(name) {
-                return Some(v);
-            }
-        }
-        ctx.local.as_ref().and_then(|o| o.get(name))
-    }
-
     /// Reads a variable. `Ok(None)` when it does not exist (non-strict).
     pub(crate) fn try_get_variable(&self, variable: &Variable) -> Result<Option<Value>> {
         match variable.scope {
-            VariableScope::Global => {
-                for f in self.functions.iter().rev() {
-                    if let Some(v) = Self::lookup_in(f, &variable.name) {
-                        return Ok(Some(v));
-                    }
-                    if f.hide_parent {
-                        break;
-                    }
-                }
-                for g in self.globals.iter().rev() {
-                    if let Some(v) = Self::lookup_in(g, &variable.name) {
-                        return Ok(Some(v));
-                    }
-                }
-                Ok(None)
-            }
+            VariableScope::Global => self.with_global(&variable.name, |_, value| value.clone()),
             VariableScope::Local => {
                 let Some(local) = self.locals.last() else {
                     return Err(RuntimeError::new(
@@ -760,13 +1212,93 @@ impl<'o> Context<'o> {
                 };
                 for store in local.loops.iter().rev() {
                     if let Some(v) = store.get(&variable.name) {
-                        return Ok(Some(v));
+                        return Ok(Some(v.clone()));
                     }
                 }
                 let object = local.local.clone().or_else(|| self.globals.last().and_then(|g| g.local.clone()));
                 Ok(object.and_then(|o| o.get(&variable.name)))
             }
         }
+    }
+
+    /// Runs `f` with the variable's value borrowed from its scope, without
+    /// cloning it (`Ok(None)` without calling `f` when it does not exist).
+    /// When the variable is a member of a scope object, that object's lock
+    /// is held while `f` runs: `f` must not call back into the script
+    /// engine or change collections, and it gets the object (`Some`), which
+    /// it must not read again. Loop variables take no lock (`None`).
+    pub(crate) fn with_variable<R>(
+        &self,
+        variable: &Variable,
+        f: impl FnOnce(Option<&Object>, &Value) -> R,
+    ) -> Result<Option<R>> {
+        match variable.scope {
+            VariableScope::Global => self.with_global(&variable.name, f),
+            // rare: the general path handles locals
+            VariableScope::Local => Ok(None),
+        }
+    }
+
+    /// [`Self::with_variable`] of a global-scope name: the function scopes
+    /// (up to one that hides its parents), then the global scopes, each
+    /// with its loop stores first. A name found in a sealed scope object is
+    /// remembered ([`ScopeCache`]).
+    fn with_global<R>(&self, name: &Arc<str>, f: impl FnOnce(Option<&Object>, &Value) -> R) -> Result<Option<R>> {
+        // The innermost loop variable first (`r` of `r.Name`): outside
+        // functions, the walk below starts with that loop store. The cache
+        // has no entry for a name in a loop store (it would have been found
+        // there before the sealed scope), so the order changes nothing.
+        if self.functions.is_empty()
+            && let Some(store) = self.globals.last().and_then(|ctx| ctx.loops.last())
+            && let Some(v) = store.get(name)
+        {
+            return Ok(Some(f(None, v)));
+        }
+        if let Ok(cache) = self.scope_cache.try_borrow()
+            && let Some((scope, value)) = cache.get(name, self.scope_epoch)
+        {
+            return Ok(Some(f(Some(scope), value)));
+        }
+        let mut f = Some(f);
+        let mut passed = Passed::default();
+        let mut hidden = false;
+        let functions = self.functions.iter().rev().take_while(|ctx| {
+            let searched = !hidden;
+            hidden |= ctx.hide_parent;
+            searched
+        });
+        for ctx in functions.chain(self.globals.iter().rev()) {
+            for store in ctx.loops.iter().rev() {
+                if let Some(v) = store.get(name) {
+                    return Ok(f.take().map(|f| f(None, v)));
+                }
+            }
+            let Some(store) = ctx.local.as_ref() else { continue };
+            match store.sealed_get(name) {
+                Some(Some(value)) => {
+                    if !passed.overflow
+                        && let Ok(mut cache) = self.scope_cache.try_borrow_mut()
+                    {
+                        cache.insert(CachedVariable {
+                            name: Arc::clone(name),
+                            epoch: self.scope_epoch,
+                            above: passed.owned(),
+                            scope: store.clone(),
+                            value: value.clone(),
+                        });
+                    }
+                    return Ok(f.take().map(|f| f(Some(store), value)));
+                }
+                Some(None) => {}
+                None => {
+                    passed.record(store);
+                    if let Some(r) = store.with_member(name, |v| v.and_then(|v| f.take().map(|f| f(Some(store), v)))) {
+                        return Ok(Some(r));
+                    }
+                }
+            }
+        }
+        Ok(None)
     }
 
     /// Reads a variable, applying strict-variable rules.
@@ -848,7 +1380,7 @@ impl<'o> Context<'o> {
     /// Assigns a variable.
     pub fn set_variable(&mut self, variable: &Variable, value: Value, readonly: bool) -> Result<()> {
         let store = self.store_for_write(variable)?;
-        store.set_with(variable.name.clone(), value, readonly).map_err(|_| {
+        store.set_shared(&variable.name, value, readonly).map_err(|_| {
             RuntimeError::new(
                 variable.span,
                 format!("Cannot set value on the readonly variable `{}`", variable.display_name()),
@@ -876,19 +1408,57 @@ impl<'o> Context<'o> {
         let store = match variable.scope {
             VariableScope::Global => {
                 let ctx = match self.current_global_ctx_ref() {
-                    CtxRef::Global(i) => self.globals.get(i),
-                    CtxRef::Function(i) => self.functions.get(i),
+                    CtxRef::Global(i) => self.globals.get_mut(i),
+                    CtxRef::Function(i) => self.functions.get_mut(i),
                 };
-                ctx.and_then(|c| c.loops.last().cloned())
+                ctx.and_then(|c| c.loops.last_mut())
             }
-            VariableScope::Local => self.locals.last().and_then(|l| l.loops.last().cloned()),
+            VariableScope::Local => self.locals.last_mut().and_then(|l| l.loops.last_mut()),
         };
         let Some(store) = store else {
             return Err(RuntimeError::new(variable.span, "Cannot set a loop variable without a loop variable store."));
         };
-        store.set(variable.name.clone(), value).map_err(|_| {
-            RuntimeError::new(variable.span, format!("Cannot set value on the variable `{}`", variable.display_name()))
-        })
+        if store.set(&variable.name, value) {
+            self.scope_changed();
+        }
+        Ok(())
+    }
+
+    /// The innermost global loop store (where `set_loop_variable` puts
+    /// global loop variables).
+    fn current_loop_store(&mut self) -> Option<&mut LoopStore> {
+        let ctx = match self.current_global_ctx_ref() {
+            CtxRef::Global(i) => self.globals.get_mut(i),
+            CtxRef::Function(i) => self.functions.get_mut(i),
+        };
+        ctx.and_then(|c| c.loops.last_mut())
+    }
+
+    /// Sets the loop state variable `variable` (`for`, `tablerow`,
+    /// `while`) to `object`, whose members [`Self::set_loop_members`] then
+    /// keeps current.
+    pub(crate) fn set_loop_state(&mut self, variable: &Variable, object: Object) -> Result<()> {
+        self.set_loop_variable(variable, Value::Object(object.clone()))?;
+        if variable.scope == VariableScope::Global
+            && let Some(store) = self.current_loop_store()
+            && let Some(slot) = store.vars.iter().position(|(k, _)| **k == *variable.name)
+        {
+            *store.state.get_mut() = Some(LoopState { slot, object, pending: None, shape: None, read: false });
+        }
+        Ok(())
+    }
+
+    /// Sets the members of the current iteration on the loop state object
+    /// (see [`LoopState`]): deferred until the state variable is read.
+    pub(crate) fn set_loop_members(&mut self, members: LoopMembers) {
+        let Some(state) = self.current_loop_store().and_then(|s| s.state.get_mut().as_mut()) else {
+            return;
+        };
+        if state.read {
+            members.write(&state.object, &mut state.shape);
+        } else {
+            state.pending = Some(members);
+        }
     }
 
     // ------------------------------------------------------------------
@@ -968,18 +1538,24 @@ impl<'o> Context<'o> {
         if text.is_empty() {
             return Ok(());
         }
-        let Some(indent) = self.current_indent.clone() else {
+        let Some(indent) = self.current_indent.take() else {
             self.previous_text_was_newline = text.ends_with('\n');
             self.write_chunk(text)?;
             return Ok(());
         };
+        let result = self.write_indented(text, indent.as_str());
+        self.current_indent = Some(indent);
+        result
+    }
+
+    fn write_indented(&mut self, text: &str, indent: &str) -> Result<()> {
         let mut index = 0usize;
         let bytes = text.as_bytes();
         while index < text.len() {
             match text[index..].find('\n') {
                 None => {
                     if self.previous_text_was_newline {
-                        if !self.write_chunk(&indent)? {
+                        if !self.write_chunk(indent)? {
                             return Ok(());
                         }
                         self.previous_text_was_newline = false;
@@ -994,7 +1570,7 @@ impl<'o> Context<'o> {
                         && (self.options.indent_on_empty_lines
                             || (length != 0 && (length != 1 || bytes[index] != b'\r')))
                     {
-                        if !self.write_chunk(&indent)? {
+                        if !self.write_chunk(indent)? {
                             return Ok(());
                         }
                         self.previous_text_was_newline = false;
@@ -1015,8 +1591,18 @@ impl<'o> Context<'o> {
         if value.is_null_or_empty_object() {
             return Ok(());
         }
-        if let Value::String(s) = value {
-            return self.write(s);
+        // At most 20 characters, below any string limit that could cut them,
+        // so they convert exactly as `to_string` would, without allocating.
+        let max = self.limits.limit_to_string;
+        let short = self.tostr_level == 0 && (max == 0 || max > 20);
+        match value {
+            Value::String(s) => return self.write(s),
+            Value::Bool(b) if short => return self.write(if *b { "true" } else { "false" }),
+            Value::Int(i) if short => {
+                let mut buf = [0u8; 20];
+                return self.write(format_i64(*i, &mut buf));
+            }
+            _ => {}
         }
         let text = self.to_string(value)?;
         if let Some(text) = text {
@@ -1032,6 +1618,17 @@ impl<'o> Context<'o> {
     /// Converts a value to its output form (`null` for `null`/`empty`).
     pub fn to_string(&mut self, value: &Value) -> Result<Option<String>> {
         self.stringify_core(value, false)
+    }
+
+    /// The text of a string value when converting it with
+    /// [`Context::to_string`] would return it unchanged (it is within the
+    /// string limit), so it can be borrowed instead of copied.
+    #[inline]
+    pub(crate) fn plain_str<'v>(&self, value: &'v Value) -> Option<&'v str> {
+        let Value::String(s) = value else { return None };
+        let max = self.limits.limit_to_string;
+        // UTF-16 units never exceed UTF-8 bytes: the length is a quick bound
+        (self.tostr_level == 0 && (max == 0 || s.len() < max || utf16_len(s) < max)).then_some(&**s)
     }
 
     /// Converts a value to a string, mapping `null` to `""`.
@@ -1097,21 +1694,30 @@ impl<'o> Context<'o> {
     }
 
     fn nested_to_string(&mut self, value: &Value, prefix_len: usize) -> Result<Option<String>> {
+        // One native frame per nesting level: deep or cyclic structures stop
+        // at the native depth limit (and the stack grows on demand) even when
+        // the object recursion limit is disabled.
+        self.enter_native(Span::default())?;
         let previous = self.tostr_len;
         self.tostr_len += prefix_len;
-        let r = self.stringify_core(value, true);
+        let r = if self.needs_stack_check() {
+            scribra_syntax::stack::grow(|| self.stringify_core(value, true))
+        } else {
+            self.stringify_core(value, true)
+        };
         self.tostr_len = previous;
+        self.leave_native();
         r
     }
 
     /// Appends `text` to `out` within the string limit; `false` when the
     /// limit was reached.
-    fn try_append(&self, out: &mut String, text: &str) -> Result<bool> {
+    fn try_append(&self, out: &mut Utf16Buf, text: &str) -> Result<bool> {
         let max = self.limits.limit_to_string;
+        let units = utf16_len(text);
         if max > 0 {
-            let used = self.tostr_len + utf16_len(out);
+            let used = self.tostr_len + out.units;
             let remaining = max.saturating_sub(used);
-            let units = utf16_len(text);
             if units >= remaining {
                 if self.limits.string_limit_throws {
                     return Err(RuntimeError::limit(
@@ -1119,11 +1725,11 @@ impl<'o> Context<'o> {
                         format!("String conversion reaches LimitToString `{max}`."),
                     ));
                 }
-                out.push_str(&text[..utf16_prefix(text, remaining)]);
+                out.push(&text[..utf16_prefix(text, remaining)], remaining.min(units));
                 return Ok(false);
             }
         }
-        out.push_str(text);
+        out.push(text, units);
         Ok(true)
     }
 
@@ -1165,53 +1771,53 @@ impl<'o> Context<'o> {
                 // Lazy: a range is printed value by value, so the string
                 // limit stops a huge range early.
                 let items = crate::iter::list_values(value);
-                let mut out = String::new();
+                let mut out = Utf16Buf::default();
                 if !self.try_append(&mut out, "[")? {
-                    return Ok(Some(out));
+                    return Ok(Some(out.text));
                 }
                 for (i, item) in items.enumerate() {
                     let item = &item;
                     self.check_cancelled(Span::default())?;
                     if i > 0 && !self.try_append(&mut out, ", ")? {
-                        return Ok(Some(out));
+                        return Ok(Some(out.text));
                     }
-                    let prefix = utf16_len(&out);
+                    let prefix = out.units;
                     let item_str = self.nested_to_string(item, prefix)?.unwrap_or_default();
                     if !self.try_append(&mut out, &item_str)? {
-                        return Ok(Some(out));
+                        return Ok(Some(out.text));
                     }
                 }
                 self.try_append(&mut out, "]")?;
-                out
+                out.text
             }
             Value::Object(o) => {
                 let entries = o.entries();
-                let mut out = String::new();
+                let mut out = Utf16Buf::default();
                 if !self.try_append(&mut out, "{")? {
-                    return Ok(Some(out));
+                    return Ok(Some(out.text));
                 }
                 for (i, (key, item)) in entries.iter().enumerate() {
                     self.check_cancelled(Span::default())?;
                     if i > 0 && !self.try_append(&mut out, ", ")? {
-                        return Ok(Some(out));
+                        return Ok(Some(out.text));
                     }
                     let key_text = if is_simple_key(key) {
                         key.to_string()
                     } else {
-                        let prefix = utf16_len(&out);
+                        let prefix = out.units;
                         self.nested_to_string(&Value::String(key.clone()), prefix)?.unwrap_or_default()
                     };
                     if !self.try_append(&mut out, &key_text)? || !self.try_append(&mut out, ": ")? {
-                        return Ok(Some(out));
+                        return Ok(Some(out.text));
                     }
-                    let prefix = utf16_len(&out);
+                    let prefix = out.units;
                     let item_str = self.nested_to_string(item, prefix)?.unwrap_or_default();
                     if !self.try_append(&mut out, &item_str)? {
-                        return Ok(Some(out));
+                        return Ok(Some(out.text));
                     }
                 }
                 self.try_append(&mut out, "}")?;
-                out
+                out.text
             }
             Value::Function(f) => match &*f.0 {
                 crate::function::FunctionKind::Script { decl } => decl.source.slice(decl.span).to_string(),
@@ -1295,5 +1901,18 @@ fn value_count(range: &Range) -> String {
         Value::BigInt(b) => b.to_string(),
         Value::Int(i) => i.to_string(),
         _ => range.len().to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_i64;
+
+    #[test]
+    fn integers_format_like_to_string() {
+        let mut buf = [0u8; 20];
+        for value in [0, 1, -1, 9, 10, -10, 12345, i64::MAX, i64::MIN, i64::MIN + 1, 1_000_000_000_000] {
+            assert_eq!(format_i64(value, &mut buf), value.to_string());
+        }
     }
 }

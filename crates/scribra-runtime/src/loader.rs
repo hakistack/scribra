@@ -26,6 +26,16 @@ pub trait TemplateLoader: Send + Sync {
 
     /// Loads the text of a resolved path. `Ok(None)` means "no content".
     fn load(&self, path: &str) -> Result<Option<String>, String>;
+
+    /// Whether the text [`Self::load`] returns for a path never changes
+    /// while the loader exists. When it does not, the engine keeps the
+    /// compiled form of each included template and reuses it in later
+    /// renders ([`IncludeCache`](crate::IncludeCache)) instead of
+    /// loading and parsing it again. The default is `false`: every render
+    /// loads its includes afresh.
+    fn is_immutable(&self) -> bool {
+        false
+    }
 }
 
 /// A loader serving templates from memory.
@@ -68,5 +78,11 @@ impl TemplateLoader for MemoryLoader {
 
     fn load(&self, path: &str) -> Result<Option<String>, String> {
         Ok(self.templates.get(path).cloned())
+    }
+
+    /// Templates are added before the loader is given to an engine, which
+    /// then has no way to change them.
+    fn is_immutable(&self) -> bool {
+        true
     }
 }

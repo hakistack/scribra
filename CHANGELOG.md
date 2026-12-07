@@ -46,8 +46,55 @@ All notable changes to this project are documented here. The format follows
     JSON, with exit status 0/1/2;
   - `scribra gen-editor-data` writes VS Code `html.customData` and
     JetBrains `web-types` files.
+- Performance work (`docs/performance/`):
+  - benchmark crate `benchmarks/` (`scribra-benchmarks`, not published)
+    with 47 shared workloads, a criterion suite, and `verify`, `latency`,
+    `alloc` (dhat) and `profile` binaries;
+  - recorded baselines in `benchmarks/results/`;
+  - an audit, methodology, results and the remaining opportunities.
+- `Template::render_into(&Value, &mut String)` renders into a reused
+  buffer.
+- Engine-level cache of compiled included templates (ADR 0021):
+  - `TemplateLoader::is_immutable` (default `false`; `true` for
+    `MemoryLoader`);
+  - `FileSystemLoader::immutable`;
+  - `EngineBuilder::include_cache` (capacity, `0` turns it off);
+  - `Engine::clear_include_cache`, `IncludeCache`, `DEFAULT_INCLUDE_CACHE`
+    and `Environment::include_cache`.
 
 ### Fixed
+
+- Robustness fixes found by the 2026-12 audit (`docs/performance/audit.md`),
+  each with a regression test in `tests/tests/security.rs`:
+  - the lexer took quadratic time on long runs of `%` after `{`;
+  - `a[i] = x` grew arrays past `max_collection_size`, and a huge index
+    aborted the process on allocation failure;
+  - `math.format` panicked or printed `inf%` when percent or per-mille
+    scaling overflowed a double (`1.7e308` with `"0E0%"` or `"0%"`). It now
+    prints the exact value, as Scriban does;
+  - `array.sort` over values that do not compare used an inconsistent
+    comparator, and now fails with Scriban's error;
+  - custom number formats (`math.format '0.00'`, `'#,##0'`, ...) of
+    doubles used the exact binary value and rounded half to even:
+    - `0.5 | math.format '0'` gave `0`, and `9.995 | math.format '0.00'`
+      gave `9.99`;
+    - long formats printed digits past the 15th (`0.30000000000000004441`).
+
+    Like .NET, they now round the first 15 significant digits (7 for
+    `float`) half away from zero. Thirteen cases checked against Scriban
+    7.6.1 are in the differential corpus (`numfmt-custom-*`);
+  - UTC offsets with huge digit runs overflowed in `date.parse`, turning an
+    invalid input into a date. They now fail to parse, as in Scriban;
+  - printing arrays and objects, `object.to_json`, `regex.replace`,
+    `date.to_string`, JSON parsing, number padding and date patterns took
+    quadratic time on long inputs;
+  - converting or comparing deeply nested or cyclic structures with
+    `Limits::unlimited()` overflowed the native stack;
+  - the cycle registry grew without bound in long renders that create
+    many short-lived collections;
+  - `regex.split` did not check `max_collection_size`, and long
+    `regex.replace` runs did not check cancellation.
+- CI runs the `html_compile` fuzz target, which it built but never ran.
 
 - `for ... reversed` over a range with more than `usize::MAX` values
   started from the wrong value (`u64::MAX`). It now counts exactly from
@@ -68,6 +115,45 @@ All notable changes to this project are documented here. The format follows
   the number of skipped fixtures, so skips are no longer silent.
 
 ### Changed
+
+- `scribra_runtime::escape::html_encode` returns `Cow<'_, str>`,
+  borrowing the input when there is nothing to escape. Callers that need
+  a `String` use `.into_owned()`.
+- `Template::render_value` and `render` preallocate the output from the
+  template's static text, and `render_to_writer` buffers writes (8 KiB). On
+  error, part of the output may already have been written to the writer,
+  as before.
+- Faster rendering without changes in output (`docs/performance/optimization-results.md`):
+  integer fast paths in operators, borrowed string comparison and
+  concatenation, allocation-free output of integers and booleans, fewer
+  reference-count updates and clones per statement and call, and faster
+  `array.sort`, `array.uniq`, `array.contains`, `html.escape`,
+  `string.strip` and regex caching.
+- Removed unused dependencies: `indexmap` from `scribra-stdlib`, and
+  `scribra-syntax`/`scribra-runtime` from the test crate.
+- Sealed collections (ADR 0023): `Value::seal` makes a value and every
+  collection in it read-only for good, read without locks.
+  - `scribra::to_value` returns a sealed value; the engine seals its
+    builtins and its globals object.
+  - `set_readonly(false)` does not unseal, and the host-setup methods
+    that ignore read-only flags (`Object::insert`, `insert_many`, `clear`,
+    `replace_keeping_flags`, `set_member_readonly`, `import`) do nothing
+    on a sealed collection. `Value::freeze` does not seal.
+  - New: `Value::seal`, `Array::is_sealed`, `Array::sealed_items`,
+    `Object::is_sealed`, `Object::sealed_get`.
+  - `Object::sealed(members)` and `Array::sealed(items)` build sealed
+    collections directly, without the lock or a sealing pass; models
+    converted per render are cheaper to build this way.
+- `Context::builtin(name)` reads a builtin as the render sees it.
+  `Environment::builtins` is shared and sealed; `date` gets a per-render
+  copy in a small overlay instead of a copy of all the builtins, so
+  `Context::builtins()` now builds a copy when it has to merge that
+  overlay (prefer `builtin(name)`).
+- Faster loops and calls without changes in output: loop variables and
+  the `for`/`while`/`tablerow` state live in render-owned storage, the
+  state is written only once a template reads it, a per-render cache
+  remembers builtin and global names, and positional host calls, pipes
+  into member functions and escape markers take shorter paths.
 
 - `Range` is opaque: build it with `Range::new` or `Range::from_bigint`;
   `get` and `iter` yield `Value`s; `count` gives the exact length.

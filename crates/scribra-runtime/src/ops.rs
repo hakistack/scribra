@@ -117,6 +117,11 @@ pub fn binary(
         BinaryOp::Or => return Ok(Value::Bool(convert::to_bool(&left) || convert::to_bool(&right))),
         _ => {}
     }
+    if let (Value::Int(l), Value::Int(r)) = (&left, &right)
+        && let Some(result) = int_op(op, *l, *r)
+    {
+        return Ok(result);
+    }
     if matches!(left, Value::String(_)) || matches!(right, Value::String(_)) {
         return string_op(ctx, span, op, left_span, left, right_span, right);
     }
@@ -130,6 +135,36 @@ pub fn binary(
         return list_op(ctx, span, op, left_span, left, right_span, right);
     }
     others(ctx, span, op, left, right)
+}
+
+/// `Int` with `Int` without big integers, for the operators and operands
+/// where machine arithmetic gives exactly the result of [`integer_op`]: no
+/// overflow (checked), truncating division and remainder (as `BigInt`),
+/// two's complement bitwise operators, and true division of integers that
+/// convert to `f64` exactly. `None` falls back to the general path, which
+/// also reports every error.
+#[inline]
+fn int_op(op: BinaryOp, l: i64, r: i64) -> Option<Value> {
+    use BinaryOp::*;
+    /// Integers of magnitude up to 2^53 convert to `f64` exactly.
+    const EXACT: i64 = 1 << 53;
+    Some(match op {
+        Add => Value::Int(l.checked_add(r)?),
+        Subtract => Value::Int(l.checked_sub(r)?),
+        Multiply => Value::Int(l.checked_mul(r)?),
+        DivideRound => Value::Int(l.checked_div(r)?),
+        Modulus => Value::Int(l.checked_rem(r)?),
+        Divide if (-EXACT..=EXACT).contains(&l) && (-EXACT..=EXACT).contains(&r) => Value::Double(l as f64 / r as f64),
+        BinaryOr => Value::Int(l | r),
+        BinaryAnd => Value::Int(l & r),
+        CompareEqual => Value::Bool(l == r),
+        CompareNotEqual => Value::Bool(l != r),
+        CompareGreater => Value::Bool(l > r),
+        CompareLess => Value::Bool(l < r),
+        CompareGreaterOrEqual => Value::Bool(l >= r),
+        CompareLessOrEqual => Value::Bool(l <= r),
+        _ => return None,
+    })
 }
 
 fn null_op(op: BinaryOp, both: bool) -> Value {
@@ -186,8 +221,30 @@ fn ordinal_cmp(a: Option<&str>, b: Option<&str>) -> Ordering {
         (None, None) => Ordering::Equal,
         (None, Some(_)) => Ordering::Less,
         (Some(_), None) => Ordering::Greater,
-        (Some(a), Some(b)) => a.encode_utf16().cmp(b.encode_utf16()),
+        (Some(a), Some(b)) => ordinal_cmp_str(a, b),
     }
+}
+
+/// The result of a comparison operator for an ordering.
+fn compare_result(op: BinaryOp, ord: Ordering) -> bool {
+    use BinaryOp::*;
+    match op {
+        CompareEqual => ord == Ordering::Equal,
+        CompareNotEqual => ord != Ordering::Equal,
+        CompareGreater => ord == Ordering::Greater,
+        CompareLess => ord == Ordering::Less,
+        CompareGreaterOrEqual => ord != Ordering::Less,
+        _ => ord != Ordering::Greater,
+    }
+}
+
+/// Ordinal UTF-16 order of two strings. UTF-8 bytes sort like code points,
+/// which is the UTF-16 order unless a supplementary character (4 UTF-8
+/// bytes, a surrogate pair in UTF-16) meets one of U+E000..U+FFFF; without
+/// 4-byte sequences the bytes are compared directly.
+fn ordinal_cmp_str(a: &str, b: &str) -> Ordering {
+    let wide = |s: &str| s.bytes().any(|b| b >= 0xF0);
+    if !wide(a) && !wide(b) { a.as_bytes().cmp(b.as_bytes()) } else { a.encode_utf16().cmp(b.encode_utf16()) }
 }
 
 fn string_op(
@@ -202,10 +259,19 @@ fn string_op(
     use BinaryOp::*;
     match op {
         Add => {
-            let mut l = ctx.to_string_or_empty(&left)?;
-            let r = ctx.to_string_or_empty(&right)?;
-            l.push_str(&r);
-            Ok(Value::from(l))
+            // borrow strings that convert to themselves; one buffer sized once
+            let l = match ctx.plain_str(&left) {
+                Some(text) => std::borrow::Cow::Borrowed(text),
+                None => std::borrow::Cow::Owned(ctx.to_string_or_empty(&left)?),
+            };
+            let r = match ctx.plain_str(&right) {
+                Some(text) => std::borrow::Cow::Borrowed(text),
+                None => std::borrow::Cow::Owned(ctx.to_string_or_empty(&right)?),
+            };
+            let mut joined = String::with_capacity(l.len() + r.len());
+            joined.push_str(&l);
+            joined.push_str(&r);
+            Ok(Value::from(joined))
         }
         Multiply => {
             let (text, count, count_span) =
@@ -231,17 +297,19 @@ fn string_op(
             Ok(Value::from(text.repeat(times as usize)))
         }
         CompareEqual | CompareNotEqual | CompareGreater | CompareLess | CompareGreaterOrEqual | CompareLessOrEqual => {
+            if let (Some(l), Some(r)) = (ctx.plain_str(&left), ctx.plain_str(&right)) {
+                // two strings: no conversion, no copy
+                let ord = if matches!(op, CompareEqual | CompareNotEqual) {
+                    if l == r { Ordering::Equal } else { Ordering::Less }
+                } else {
+                    ordinal_cmp_str(l, r)
+                };
+                return Ok(Value::Bool(compare_result(op, ord)));
+            }
             let l = ctx.to_string(&left)?;
             let r = ctx.to_string(&right)?;
             let ord = ordinal_cmp(l.as_deref(), r.as_deref());
-            Ok(Value::Bool(match op {
-                CompareEqual => ord == Ordering::Equal,
-                CompareNotEqual => ord != Ordering::Equal,
-                CompareGreater => ord == Ordering::Greater,
-                CompareLess => ord == Ordering::Less,
-                CompareGreaterOrEqual => ord != Ordering::Less,
-                _ => ord != Ordering::Greater,
-            }))
+            Ok(Value::Bool(compare_result(op, ord)))
         }
         _ => Err(RuntimeError::new(span, format!("Operator `{}` is not supported on string objects", op.as_str()))),
     }
@@ -271,17 +339,9 @@ fn list_items(ctx: &mut Context<'_>, span: Span, kind: ListKind, value: &Value) 
     Ok(match value {
         Value::Array(a) => Some(a.to_vec()),
         Value::Range(r) => Some(ctx.materialize_range(span, r)?),
-        Value::Object(o) if kind == ListKind::Array => Some(
-            o.entries()
-                .into_iter()
-                .map(|(key, value)| {
-                    let pair = ctx.new_object();
-                    pair.insert("key", Value::String(key));
-                    pair.insert("value", value);
-                    Value::Object(pair)
-                })
-                .collect(),
-        ),
+        Value::Object(o) if kind == ListKind::Array => {
+            Some(o.entries().into_iter().map(|(key, value)| ctx.new_pair(key, value)).collect())
+        }
         _ => None,
     })
 }
@@ -606,23 +666,33 @@ fn compare_arrays(ctx: &mut Context<'_>, span: Span, op: BinaryOp, left: &[Value
             ));
         }
     }
-    ctx.enter_loop_scope();
-    let result = (|| {
-        ctx.enter_compare(span)?;
-        let r = (|| {
-            for (l, r) in left.iter().zip(right) {
-                ctx.step_loop_internal(span, 1)?;
-                let v = binary(ctx, span, op, span, l.clone(), span, r.clone())?;
-                if !matches!(v, Value::Bool(true)) {
-                    return Ok(false);
+    // Nested arrays compare recursively: a native frame per level, so deep
+    // or cyclic structures stop at the native depth limit (and the stack
+    // grows on demand) even when the object recursion limit is disabled.
+    ctx.enter_native(span)?;
+    let compare_items = |ctx: &mut Context<'_>| {
+        ctx.enter_loop_scope();
+        let result = (|| {
+            ctx.enter_compare(span)?;
+            let r = (|| {
+                for (l, r) in left.iter().zip(right) {
+                    ctx.step_loop_internal(span, 1)?;
+                    let v = binary(ctx, span, op, span, l.clone(), span, r.clone())?;
+                    if !matches!(v, Value::Bool(true)) {
+                        return Ok(false);
+                    }
                 }
-            }
-            Ok(true)
+                Ok(true)
+            })();
+            ctx.exit_compare();
+            r
         })();
-        ctx.exit_compare();
-        r
-    })();
-    ctx.exit_loop_scope();
+        ctx.exit_loop_scope();
+        result
+    };
+    let result =
+        if ctx.needs_stack_check() { scribra_syntax::stack::grow(|| compare_items(ctx)) } else { compare_items(ctx) };
+    ctx.leave_native();
     result
 }
 

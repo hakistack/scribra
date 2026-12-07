@@ -1,0 +1,791 @@
+Benchmarking basic/static_text
+Benchmarking basic/static_text: Warming up for 1.0000 s
+Benchmarking basic/static_text: Collecting 100 samples in estimated 3.0026 s (3.2M iterations)
+Benchmarking basic/static_text: Analyzing
+basic/static_text       time:   [926.41 ns 931.97 ns 938.13 ns]
+                        thrpt:  [2.0054 GiB/s 2.0186 GiB/s 2.0307 GiB/s]
+Found 6 outliers among 100 measurements (6.00%)
+  5 (5.00%) high mild
+  1 (1.00%) high severe
+Benchmarking basic/single_variable
+Benchmarking basic/single_variable: Warming up for 1.0000 s
+Benchmarking basic/single_variable: Collecting 100 samples in estimated 3.0094 s (1.4M iterations)
+Benchmarking basic/single_variable: Analyzing
+basic/single_variable   time:   [2.1955 µs 2.1997 µs 2.2047 µs]
+                        thrpt:  [5.1907 MiB/s 5.2025 MiB/s 5.2126 MiB/s]
+Found 11 outliers among 100 measurements (11.00%)
+  10 (10.00%) high mild
+  1 (1.00%) high severe
+Benchmarking basic/multiple_variables
+Benchmarking basic/multiple_variables: Warming up for 1.0000 s
+Benchmarking basic/multiple_variables: Collecting 100 samples in estimated 3.0002 s (874k iterations)
+Benchmarking basic/multiple_variables: Analyzing
+basic/multiple_variables
+                        time:   [3.3985 µs 3.4086 µs 3.4205 µs]
+                        thrpt:  [22.026 MiB/s 22.103 MiB/s 22.169 MiB/s]
+Found 2 outliers among 100 measurements (2.00%)
+  1 (1.00%) high mild
+  1 (1.00%) high severe
+Benchmarking basic/nested_member
+Benchmarking basic/nested_member: Warming up for 1.0000 s
+Benchmarking basic/nested_member: Collecting 100 samples in estimated 3.0183 s (374k iterations)
+Benchmarking basic/nested_member: Analyzing
+basic/nested_member     time:   [8.0959 µs 8.1878 µs 8.3396 µs]
+                        thrpt:  [29.732 MiB/s 30.283 MiB/s 30.627 MiB/s]
+Found 4 outliers among 100 measurements (4.00%)
+  2 (2.00%) high mild
+  2 (2.00%) high severe
+Benchmarking basic/number_format
+Benchmarking basic/number_format: Warming up for 1.0000 s
+Benchmarking basic/number_format: Collecting 100 samples in estimated 3.1197 s (30k iterations)
+Benchmarking basic/number_format: Analyzing
+basic/number_format     time:   [102.17 µs 102.63 µs 103.25 µs]
+                        thrpt:  [6.1328 MiB/s 6.1698 MiB/s 6.1980 MiB/s]
+Found 8 outliers among 100 measurements (8.00%)
+  3 (3.00%) high mild
+  5 (5.00%) high severe
+Benchmarking basic/number_output
+Benchmarking basic/number_output: Warming up for 1.0000 s
+Benchmarking basic/number_output: Collecting 100 samples in estimated 3.2126 s (56k iterations)
+Benchmarking basic/number_output: Analyzing
+basic/number_output     time:   [57.461 µs 57.560 µs 57.680 µs]
+                        thrpt:  [24.156 MiB/s 24.206 MiB/s 24.248 MiB/s]
+Found 13 outliers among 100 measurements (13.00%)
+  6 (6.00%) high mild
+  7 (7.00%) high severe
+
+Benchmarking expression/int_arith_1k
+Benchmarking expression/int_arith_1k: Warming up for 1.0000 s
+Benchmarking expression/int_arith_1k: Collecting 100 samples in estimated 3.8855 s (15k iterations)
+Benchmarking expression/int_arith_1k: Analyzing
+expression/int_arith_1k time:   [252.46 µs 253.20 µs 254.10 µs]
+                        thrpt:  [26.903 KiB/s 26.998 KiB/s 27.077 KiB/s]
+Found 3 outliers among 100 measurements (3.00%)
+  3 (3.00%) high severe
+Benchmarking expression/float_arith_1k
+Benchmarking expression/float_arith_1k: Warming up for 1.0000 s
+Benchmarking expression/float_arith_1k: Collecting 100 samples in estimated 3.7742 s (15k iterations)
+Benchmarking expression/float_arith_1k: Analyzing
+expression/float_arith_1k
+                        time:   [249.46 µs 250.76 µs 252.17 µs]
+                        thrpt:  [23.236 KiB/s 23.366 KiB/s 23.489 KiB/s]
+Found 12 outliers among 100 measurements (12.00%)
+  4 (4.00%) high mild
+  8 (8.00%) high severe
+Benchmarking expression/bool_logic_1k
+Benchmarking expression/bool_logic_1k: Warming up for 1.0000 s
+Benchmarking expression/bool_logic_1k: Collecting 100 samples in estimated 4.4546 s (15k iterations)
+Benchmarking expression/bool_logic_1k: Analyzing
+expression/bool_logic_1k
+                        time:   [289.74 µs 297.60 µs 308.00 µs]
+                        thrpt:  [9.5120 KiB/s 9.8443 KiB/s 10.112 KiB/s]
+Found 6 outliers among 100 measurements (6.00%)
+  1 (1.00%) high mild
+  5 (5.00%) high severe
+Benchmarking expression/conditional_1k
+Benchmarking expression/conditional_1k: Warming up for 1.0000 s
+Benchmarking expression/conditional_1k: Collecting 100 samples in estimated 3.7909 s (20k iterations)
+Benchmarking expression/conditional_1k: Analyzing
+expression/conditional_1k
+                        time:   [186.01 µs 186.69 µs 187.42 µs]
+                        thrpt:  [20.353 MiB/s 20.433 MiB/s 20.509 MiB/s]
+Found 7 outliers among 100 measurements (7.00%)
+  4 (4.00%) high mild
+  3 (3.00%) high severe
+Benchmarking expression/string_compare_1k
+Benchmarking expression/string_compare_1k: Warming up for 1.0000 s
+Benchmarking expression/string_compare_1k: Collecting 100 samples in estimated 3.9748 s (20k iterations)
+Benchmarking expression/string_compare_1k: Analyzing
+expression/string_compare_1k
+                        time:   [192.26 µs 192.79 µs 193.30 µs]
+                        thrpt:  [10.104 KiB/s 10.131 KiB/s 10.159 KiB/s]
+Benchmarking expression/string_concat_500
+Benchmarking expression/string_concat_500: Warming up for 1.0000 s
+Benchmarking expression/string_concat_500: Collecting 100 samples in estimated 3.0176 s (20k iterations)
+Benchmarking expression/string_concat_500: Analyzing
+expression/string_concat_500
+                        time:   [147.87 µs 148.49 µs 149.14 µs]
+                        thrpt:  [19.644 KiB/s 19.730 KiB/s 19.813 KiB/s]
+Found 5 outliers among 100 measurements (5.00%)
+  4 (4.00%) high mild
+  1 (1.00%) high severe
+Benchmarking expression/interpolation_1k
+Benchmarking expression/interpolation_1k: Warming up for 1.0000 s
+Benchmarking expression/interpolation_1k: Collecting 100 samples in estimated 3.9493 s (10k iterations)
+Benchmarking expression/interpolation_1k: Analyzing
+expression/interpolation_1k
+                        time:   [387.88 µs 388.70 µs 389.59 µs]
+                        thrpt:  [38.904 MiB/s 38.994 MiB/s 39.075 MiB/s]
+Found 7 outliers among 100 measurements (7.00%)
+  4 (4.00%) high mild
+  3 (3.00%) high severe
+Benchmarking expression/constant_1k
+Benchmarking expression/constant_1k: Warming up for 1.0000 s
+Benchmarking expression/constant_1k: Collecting 100 samples in estimated 3.3442 s (20k iterations)
+Benchmarking expression/constant_1k: Analyzing
+expression/constant_1k  time:   [164.52 µs 165.13 µs 165.77 µs]
+                        thrpt:  [17.260 MiB/s 17.326 MiB/s 17.390 MiB/s]
+Found 10 outliers among 100 measurements (10.00%)
+  8 (8.00%) high mild
+  2 (2.00%) high severe
+Benchmarking expression/nested_calls_1k
+Benchmarking expression/nested_calls_1k: Warming up for 1.0000 s
+
+Warning: Unable to complete 100 samples in 3.0s. You may wish to increase target time to 3.3s, enable flat sampling, or reduce sample count to 60.
+Benchmarking expression/nested_calls_1k: Collecting 100 samples in estimated 3.2615 s (5050 iterations)
+Benchmarking expression/nested_calls_1k: Analyzing
+expression/nested_calls_1k
+                        time:   [636.33 µs 638.23 µs 640.72 µs]
+                        thrpt:  [7.6208 KiB/s 7.6505 KiB/s 7.6734 KiB/s]
+Found 9 outliers among 100 measurements (9.00%)
+  1 (1.00%) low mild
+  5 (5.00%) high mild
+  3 (3.00%) high severe
+
+Benchmarking control/for_10k_sum
+Benchmarking control/for_10k_sum: Warming up for 1.0000 s
+Benchmarking control/for_10k_sum: Collecting 100 samples in estimated 3.1542 s (1500 iterations)
+Benchmarking control/for_10k_sum: Analyzing
+control/for_10k_sum     time:   [2.0805 ms 2.0848 ms 2.0892 ms]
+                        thrpt:  [3.7395 KiB/s 3.7473 KiB/s 3.7551 KiB/s]
+Found 1 outliers among 100 measurements (1.00%)
+  1 (1.00%) high mild
+Benchmarking control/for_10k_output
+Benchmarking control/for_10k_output: Warming up for 1.0000 s
+Benchmarking control/for_10k_output: Collecting 100 samples in estimated 3.0060 s (1800 iterations)
+Benchmarking control/for_10k_output: Analyzing
+control/for_10k_output  time:   [1.6611 ms 1.6662 ms 1.6732 ms]
+                        thrpt:  [27.868 MiB/s 27.986 MiB/s 28.071 MiB/s]
+Found 4 outliers among 100 measurements (4.00%)
+  2 (2.00%) high mild
+  2 (2.00%) high severe
+Benchmarking control/while_10k
+Benchmarking control/while_10k: Warming up for 1.0000 s
+Benchmarking control/while_10k: Collecting 100 samples in estimated 3.1561 s (1400 iterations)
+Benchmarking control/while_10k: Analyzing
+control/while_10k       time:   [2.2443 ms 2.2504 ms 2.2568 ms]
+                        thrpt:  [2.1636 KiB/s 2.1698 KiB/s 2.1757 KiB/s]
+Found 7 outliers among 100 measurements (7.00%)
+  7 (7.00%) high mild
+Benchmarking control/nested_loops_100x100
+Benchmarking control/nested_loops_100x100: Warming up for 1.0000 s
+Benchmarking control/nested_loops_100x100: Collecting 100 samples in estimated 3.0404 s (1400 iterations)
+Benchmarking control/nested_loops_100x100: Analyzing
+control/nested_loops_100x100
+                        time:   [2.1454 ms 2.1538 ms 2.1666 ms]
+                        thrpt:  [1.3522 KiB/s 1.3602 KiB/s 1.3656 KiB/s]
+Found 3 outliers among 100 measurements (3.00%)
+  1 (1.00%) high mild
+  2 (2.00%) high severe
+Benchmarking control/member_access_10k
+Benchmarking control/member_access_10k: Warming up for 1.0000 s
+Benchmarking control/member_access_10k: Collecting 100 samples in estimated 3.1790 s (900 iterations)
+Benchmarking control/member_access_10k: Analyzing
+control/member_access_10k
+                        time:   [3.5676 ms 3.5780 ms 3.5886 ms]
+                        thrpt:  [1.3606 KiB/s 1.3647 KiB/s 1.3686 KiB/s]
+Benchmarking control/script_function_1k
+Benchmarking control/script_function_1k: Warming up for 1.0000 s
+Benchmarking control/script_function_1k: Collecting 100 samples in estimated 5.9827 s (10k iterations)
+Benchmarking control/script_function_1k: Analyzing
+control/script_function_1k
+                        time:   [588.12 µs 589.81 µs 591.81 µs]
+                        thrpt:  [9.9007 KiB/s 9.9343 KiB/s 9.9628 KiB/s]
+Found 2 outliers among 100 measurements (2.00%)
+  1 (1.00%) high mild
+  1 (1.00%) high severe
+Benchmarking control/host_function_1k
+Benchmarking control/host_function_1k: Warming up for 1.0000 s
+Benchmarking control/host_function_1k: Collecting 100 samples in estimated 3.4933 s (10k iterations)
+Benchmarking control/host_function_1k: Analyzing
+control/host_function_1k
+                        time:   [345.79 µs 347.29 µs 348.99 µs]
+                        thrpt:  [19.588 KiB/s 19.684 KiB/s 19.769 KiB/s]
+Found 9 outliers among 100 measurements (9.00%)
+  2 (2.00%) low mild
+  4 (4.00%) high mild
+  3 (3.00%) high severe
+Benchmarking control/builtin_1k
+Benchmarking control/builtin_1k: Warming up for 1.0000 s
+Benchmarking control/builtin_1k: Collecting 100 samples in estimated 4.1629 s (10k iterations)
+Benchmarking control/builtin_1k: Analyzing
+control/builtin_1k      time:   [406.79 µs 407.63 µs 408.59 µs]
+                        thrpt:  [4.7802 KiB/s 4.7914 KiB/s 4.8013 KiB/s]
+Found 5 outliers among 100 measurements (5.00%)
+  1 (1.00%) low mild
+  4 (4.00%) high mild
+Benchmarking control/pipe_chain_1k
+Benchmarking control/pipe_chain_1k: Warming up for 1.0000 s
+
+Warning: Unable to complete 100 samples in 3.0s. You may wish to increase target time to 4.0s, enable flat sampling, or reduce sample count to 60.
+Benchmarking control/pipe_chain_1k: Collecting 100 samples in estimated 3.9656 s (5050 iterations)
+Benchmarking control/pipe_chain_1k: Analyzing
+control/pipe_chain_1k   time:   [785.09 µs 789.22 µs 795.12 µs]
+                        thrpt:  [1.2282 KiB/s 1.2374 KiB/s 1.2439 KiB/s]
+Found 11 outliers among 100 measurements (11.00%)
+  7 (7.00%) high mild
+  4 (4.00%) high severe
+Benchmarking control/recursive_fib_15
+Benchmarking control/recursive_fib_15: Warming up for 1.0000 s
+
+Warning: Unable to complete 100 samples in 3.0s. You may wish to increase target time to 4.5s, enable flat sampling, or reduce sample count to 50.
+Benchmarking control/recursive_fib_15: Collecting 100 samples in estimated 4.5400 s (5050 iterations)
+Benchmarking control/recursive_fib_15: Analyzing
+control/recursive_fib_15
+                        time:   [894.68 µs 898.85 µs 903.94 µs]
+                        thrpt:  [3.2410 KiB/s 3.2594 KiB/s 3.2746 KiB/s]
+Found 8 outliers among 100 measurements (8.00%)
+  4 (4.00%) high mild
+  4 (4.00%) high severe
+
+Benchmarking data/sort_ints_1k
+Benchmarking data/sort_ints_1k: Warming up for 1.0000 s
+Benchmarking data/sort_ints_1k: Collecting 100 samples in estimated 3.0970 s (61k iterations)
+Benchmarking data/sort_ints_1k: Analyzing
+data/sort_ints_1k       time:   [49.318 µs 49.516 µs 49.769 µs]
+                        thrpt:  [78.488 KiB/s 78.888 KiB/s 79.206 KiB/s]
+Found 1 outliers among 100 measurements (1.00%)
+  1 (1.00%) high severe
+Benchmarking data/sort_doubles_1k
+Benchmarking data/sort_doubles_1k: Warming up for 1.0000 s
+Benchmarking data/sort_doubles_1k: Collecting 100 samples in estimated 3.1606 s (40k iterations)
+Benchmarking data/sort_doubles_1k: Analyzing
+data/sort_doubles_1k    time:   [77.092 µs 77.958 µs 78.915 µs]
+                        thrpt:  [74.250 KiB/s 75.160 KiB/s 76.005 KiB/s]
+Found 4 outliers among 100 measurements (4.00%)
+  3 (3.00%) high mild
+  1 (1.00%) high severe
+Benchmarking data/sort_strings_1k
+Benchmarking data/sort_strings_1k: Warming up for 1.0000 s
+Benchmarking data/sort_strings_1k: Collecting 100 samples in estimated 3.1653 s (15k iterations)
+Benchmarking data/sort_strings_1k: Analyzing
+data/sort_strings_1k    time:   [205.42 µs 205.86 µs 206.39 µs]
+                        thrpt:  [18.927 KiB/s 18.975 KiB/s 19.016 KiB/s]
+Found 2 outliers among 100 measurements (2.00%)
+  1 (1.00%) high mild
+  1 (1.00%) high severe
+Benchmarking data/sort_by_member_1k
+Benchmarking data/sort_by_member_1k: Warming up for 1.0000 s
+Benchmarking data/sort_by_member_1k: Collecting 100 samples in estimated 3.2651 s (61k iterations)
+Benchmarking data/sort_by_member_1k: Analyzing
+data/sort_by_member_1k  time:   [53.585 µs 53.675 µs 53.777 µs]
+                        thrpt:  [163.44 KiB/s 163.75 KiB/s 164.02 KiB/s]
+Found 4 outliers among 100 measurements (4.00%)
+  2 (2.00%) high mild
+  2 (2.00%) high severe
+Benchmarking data/filter_1k
+Benchmarking data/filter_1k: Warming up for 1.0000 s
+Benchmarking data/filter_1k: Collecting 100 samples in estimated 4.0880 s (15k iterations)
+Benchmarking data/filter_1k: Analyzing
+data/filter_1k          time:   [264.18 µs 264.86 µs 265.57 µs]
+                        thrpt:  [11.032 KiB/s 11.061 KiB/s 11.090 KiB/s]
+Found 6 outliers among 100 measurements (6.00%)
+  6 (6.00%) high mild
+Benchmarking data/map_join_1k
+Benchmarking data/map_join_1k: Warming up for 1.0000 s
+Benchmarking data/map_join_1k: Collecting 100 samples in estimated 3.0277 s (35k iterations)
+Benchmarking data/map_join_1k: Analyzing
+data/map_join_1k        time:   [85.546 µs 85.816 µs 86.099 µs]
+                        thrpt:  [56.711 KiB/s 56.899 KiB/s 57.078 KiB/s]
+Found 7 outliers among 100 measurements (7.00%)
+  2 (2.00%) low mild
+  2 (2.00%) high mild
+  3 (3.00%) high severe
+Benchmarking data/uniq_1k
+Benchmarking data/uniq_1k: Warming up for 1.0000 s
+Benchmarking data/uniq_1k: Collecting 100 samples in estimated 3.1046 s (96k iterations)
+Benchmarking data/uniq_1k: Analyzing
+data/uniq_1k            time:   [31.848 µs 31.944 µs 32.050 µs]
+                        thrpt:  [60.941 KiB/s 61.142 KiB/s 61.326 KiB/s]
+Benchmarking data/contains_1k
+Benchmarking data/contains_1k: Warming up for 1.0000 s
+Benchmarking data/contains_1k: Collecting 100 samples in estimated 3.1883 s (56k iterations)
+Benchmarking data/contains_1k: Analyzing
+data/contains_1k        time:   [57.242 µs 57.434 µs 57.630 µs]
+                        thrpt:  [50.837 KiB/s 51.010 KiB/s 51.180 KiB/s]
+Found 8 outliers among 100 measurements (8.00%)
+  7 (7.00%) high mild
+  1 (1.00%) high severe
+Benchmarking data/string_ops_1k
+Benchmarking data/string_ops_1k: Warming up for 1.0000 s
+
+Warning: Unable to complete 100 samples in 3.0s. You may wish to increase target time to 5.5s, enable flat sampling, or reduce sample count to 50.
+Benchmarking data/string_ops_1k: Collecting 100 samples in estimated 5.4776 s (5050 iterations)
+Benchmarking data/string_ops_1k: Analyzing
+data/string_ops_1k      time:   [1.0885 ms 1.0905 ms 1.0929 ms]
+                        thrpt:  [8.8265 MiB/s 8.8456 MiB/s 8.8624 MiB/s]
+Found 3 outliers among 100 measurements (3.00%)
+  3 (3.00%) high severe
+Benchmarking data/regex_replace_1k
+Benchmarking data/regex_replace_1k: Warming up for 1.0000 s
+Benchmarking data/regex_replace_1k: Collecting 100 samples in estimated 3.2778 s (20k iterations)
+Benchmarking data/regex_replace_1k: Analyzing
+data/regex_replace_1k   time:   [161.49 µs 162.48 µs 164.19 µs]
+                        thrpt:  [23.791 KiB/s 24.042 KiB/s 24.189 KiB/s]
+Found 5 outliers among 100 measurements (5.00%)
+  3 (3.00%) high mild
+  2 (2.00%) high severe
+Benchmarking data/html_escape_1k
+Benchmarking data/html_escape_1k: Warming up for 1.0000 s
+Benchmarking data/html_escape_1k: Collecting 100 samples in estimated 4.2108 s (10k iterations)
+Benchmarking data/html_escape_1k: Analyzing
+data/html_escape_1k     time:   [412.19 µs 414.23 µs 416.18 µs]
+                        thrpt:  [11.006 MiB/s 11.058 MiB/s 11.113 MiB/s]
+Found 6 outliers among 100 measurements (6.00%)
+  6 (6.00%) high mild
+Benchmarking data/print_array_1k
+Benchmarking data/print_array_1k: Warming up for 1.0000 s
+Benchmarking data/print_array_1k: Collecting 100 samples in estimated 3.1666 s (61k iterations)
+Benchmarking data/print_array_1k: Analyzing
+data/print_array_1k     time:   [52.522 µs 52.832 µs 53.265 µs]
+                        thrpt:  [141.02 MiB/s 142.17 MiB/s 143.01 MiB/s]
+Found 2 outliers among 100 measurements (2.00%)
+  1 (1.00%) high mild
+  1 (1.00%) high severe
+Benchmarking data/to_json_1k
+Benchmarking data/to_json_1k: Warming up for 1.0000 s
+Benchmarking data/to_json_1k: Collecting 100 samples in estimated 5.2967 s (10k iterations)
+Benchmarking data/to_json_1k: Analyzing
+data/to_json_1k         time:   [511.36 µs 512.41 µs 513.55 µs]
+                        thrpt:  [9.5080 KiB/s 9.5292 KiB/s 9.5486 KiB/s]
+Found 5 outliers among 100 measurements (5.00%)
+  5 (5.00%) high severe
+
+Benchmarking real/typical_page_10
+Benchmarking real/typical_page_10: Warming up for 1.0000 s
+Benchmarking real/typical_page_10: Collecting 100 samples in estimated 3.0081 s (101k iterations)
+Benchmarking real/typical_page_10: Analyzing
+real/typical_page_10    time:   [29.789 µs 30.887 µs 32.449 µs]
+                        thrpt:  [24.041 MiB/s 25.256 MiB/s 26.188 MiB/s]
+Found 13 outliers among 100 measurements (13.00%)
+  1 (1.00%) low mild
+  5 (5.00%) high mild
+  7 (7.00%) high severe
+Benchmarking real/typical_page_100
+Benchmarking real/typical_page_100: Warming up for 1.0000 s
+Benchmarking real/typical_page_100: Collecting 100 samples in estimated 4.0189 s (15k iterations)
+Benchmarking real/typical_page_100: Analyzing
+real/typical_page_100   time:   [263.26 µs 264.39 µs 265.55 µs]
+                        thrpt:  [27.121 MiB/s 27.241 MiB/s 27.357 MiB/s]
+Found 8 outliers among 100 measurements (8.00%)
+  5 (5.00%) high mild
+  3 (3.00%) high severe
+Benchmarking real/html_page_100
+Benchmarking real/html_page_100: Warming up for 1.0000 s
+Benchmarking real/html_page_100: Collecting 100 samples in estimated 3.9487 s (15k iterations)
+Benchmarking real/html_page_100: Analyzing
+real/html_page_100      time:   [261.07 µs 261.79 µs 262.61 µs]
+                        thrpt:  [42.497 MiB/s 42.629 MiB/s 42.747 MiB/s]
+Found 7 outliers among 100 measurements (7.00%)
+  2 (2.00%) high mild
+  5 (5.00%) high severe
+Benchmarking real/email
+Benchmarking real/email: Warming up for 1.0000 s
+Benchmarking real/email: Collecting 100 samples in estimated 3.0497 s (157k iterations)
+Benchmarking real/email: Analyzing
+real/email              time:   [19.528 µs 19.593 µs 19.664 µs]
+                        thrpt:  [18.187 MiB/s 18.253 MiB/s 18.313 MiB/s]
+Found 2 outliers among 100 measurements (2.00%)
+  2 (2.00%) high mild
+Benchmarking real/json_output_1k
+Benchmarking real/json_output_1k: Warming up for 1.0000 s
+Benchmarking real/json_output_1k: Collecting 100 samples in estimated 3.0127 s (2000 iterations)
+Benchmarking real/json_output_1k: Analyzing
+real/json_output_1k     time:   [1.4927 ms 1.4979 ms 1.5036 ms]
+                        thrpt:  [50.991 MiB/s 51.185 MiB/s 51.362 MiB/s]
+Found 4 outliers among 100 measurements (4.00%)
+  1 (1.00%) high mild
+  3 (3.00%) high severe
+Benchmarking real/report_1k
+Benchmarking real/report_1k: Warming up for 1.0000 s
+Benchmarking real/report_1k: Collecting 100 samples in estimated 3.0090 s (800 iterations)
+Benchmarking real/report_1k: Analyzing
+real/report_1k          time:   [3.7549 ms 3.7660 ms 3.7777 ms]
+                        thrpt:  [16.164 MiB/s 16.215 MiB/s 16.263 MiB/s]
+Found 3 outliers among 100 measurements (3.00%)
+  3 (3.00%) high mild
+Benchmarking real/report_10k
+Benchmarking real/report_10k: Warming up for 1.0000 s
+
+Warning: Unable to complete 100 samples in 3.0s. You may wish to increase target time to 3.8s, or reduce sample count to 70.
+Benchmarking real/report_10k: Collecting 100 samples in estimated 3.7632 s (100 iterations)
+Benchmarking real/report_10k: Analyzing
+real/report_10k         time:   [37.638 ms 37.786 ms 37.952 ms]
+                        thrpt:  [16.083 MiB/s 16.154 MiB/s 16.217 MiB/s]
+Found 9 outliers among 100 measurements (9.00%)
+  3 (3.00%) high mild
+  6 (6.00%) high severe
+Benchmarking real/codegen
+Benchmarking real/codegen: Warming up for 1.0000 s
+Benchmarking real/codegen: Collecting 100 samples in estimated 3.8915 s (15k iterations)
+Benchmarking real/codegen: Analyzing
+real/codegen            time:   [256.90 µs 257.41 µs 258.00 µs]
+                        thrpt:  [36.291 MiB/s 36.374 MiB/s 36.447 MiB/s]
+Found 7 outliers among 100 measurements (7.00%)
+  3 (3.00%) low mild
+  4 (4.00%) high mild
+Benchmarking real/include_heavy
+Benchmarking real/include_heavy: Warming up for 1.0000 s
+Benchmarking real/include_heavy: Collecting 100 samples in estimated 3.0177 s (308k iterations)
+Benchmarking real/include_heavy: Analyzing
+real/include_heavy      time:   [9.7108 µs 9.7459 µs 9.7854 µs]
+                        thrpt:  [42.297 MiB/s 42.469 MiB/s 42.622 MiB/s]
+Found 2 outliers among 100 measurements (2.00%)
+  1 (1.00%) high mild
+  1 (1.00%) high severe
+
+Benchmarking compile/typical_page
+Benchmarking compile/typical_page: Warming up for 1.0000 s
+Benchmarking compile/typical_page: Collecting 100 samples in estimated 3.0340 s (399k iterations)
+Benchmarking compile/typical_page: Analyzing
+compile/typical_page    time:   [7.5359 µs 7.5600 µs 7.5849 µs]
+                        thrpt:  [59.095 MiB/s 59.289 MiB/s 59.479 MiB/s]
+Found 13 outliers among 100 measurements (13.00%)
+  3 (3.00%) low mild
+  9 (9.00%) high mild
+  1 (1.00%) high severe
+Benchmarking compile/large_100kb
+Benchmarking compile/large_100kb: Warming up for 1.0000 s
+Benchmarking compile/large_100kb: Collecting 100 samples in estimated 3.0409 s (1900 iterations)
+Benchmarking compile/large_100kb: Analyzing
+compile/large_100kb     time:   [1.5643 ms 1.5731 ms 1.5825 ms]
+                        thrpt:  [59.529 MiB/s 59.886 MiB/s 60.220 MiB/s]
+Found 10 outliers among 100 measurements (10.00%)
+  7 (7.00%) high mild
+  3 (3.00%) high severe
+Benchmarking compile/typical_page_10
+Benchmarking compile/typical_page_10: Warming up for 1.0000 s
+Benchmarking compile/typical_page_10: Collecting 100 samples in estimated 3.0215 s (404k iterations)
+Benchmarking compile/typical_page_10: Analyzing
+compile/typical_page_10 time:   [7.4895 µs 7.5105 µs 7.5323 µs]
+                        thrpt:  [59.507 MiB/s 59.680 MiB/s 59.848 MiB/s]
+Found 12 outliers among 100 measurements (12.00%)
+  2 (2.00%) low mild
+  8 (8.00%) high mild
+  2 (2.00%) high severe
+Benchmarking compile/typical_page_100
+Benchmarking compile/typical_page_100: Warming up for 1.0000 s
+Benchmarking compile/typical_page_100: Collecting 100 samples in estimated 3.0019 s (399k iterations)
+Benchmarking compile/typical_page_100: Analyzing
+compile/typical_page_100
+                        time:   [7.5063 µs 7.5348 µs 7.5646 µs]
+                        thrpt:  [59.253 MiB/s 59.488 MiB/s 59.713 MiB/s]
+Found 18 outliers among 100 measurements (18.00%)
+  4 (4.00%) low mild
+  7 (7.00%) high mild
+  7 (7.00%) high severe
+Benchmarking compile/html_page_100
+Benchmarking compile/html_page_100: Warming up for 1.0000 s
+Benchmarking compile/html_page_100: Collecting 100 samples in estimated 3.0040 s (207k iterations)
+Benchmarking compile/html_page_100: Analyzing
+compile/html_page_100   time:   [14.540 µs 14.579 µs 14.620 µs]
+                        thrpt:  [34.703 MiB/s 34.801 MiB/s 34.893 MiB/s]
+Found 3 outliers among 100 measurements (3.00%)
+  2 (2.00%) high mild
+  1 (1.00%) high severe
+Benchmarking compile/email
+Benchmarking compile/email: Warming up for 1.0000 s
+Benchmarking compile/email: Collecting 100 samples in estimated 3.0648 s (222k iterations)
+Benchmarking compile/email: Analyzing
+compile/email           time:   [13.729 µs 13.773 µs 13.823 µs]
+                        thrpt:  [60.920 MiB/s 61.142 MiB/s 61.338 MiB/s]
+Found 5 outliers among 100 measurements (5.00%)
+  5 (5.00%) high mild
+Benchmarking compile/json_output_1k
+Benchmarking compile/json_output_1k: Warming up for 1.0000 s
+Benchmarking compile/json_output_1k: Collecting 100 samples in estimated 3.0001 s (747k iterations)
+Benchmarking compile/json_output_1k: Analyzing
+compile/json_output_1k  time:   [4.0234 µs 4.0385 µs 4.0547 µs]
+                        thrpt:  [55.979 MiB/s 56.202 MiB/s 56.413 MiB/s]
+Found 1 outliers among 100 measurements (1.00%)
+  1 (1.00%) high mild
+Benchmarking compile/report_1k
+Benchmarking compile/report_1k: Warming up for 1.0000 s
+Benchmarking compile/report_1k: Collecting 100 samples in estimated 3.0015 s (424k iterations)
+Benchmarking compile/report_1k: Analyzing
+compile/report_1k       time:   [7.0150 µs 7.0430 µs 7.0732 µs]
+                        thrpt:  [45.707 MiB/s 45.903 MiB/s 46.086 MiB/s]
+Benchmarking compile/report_10k
+Benchmarking compile/report_10k: Warming up for 1.0000 s
+Benchmarking compile/report_10k: Collecting 100 samples in estimated 3.0156 s (429k iterations)
+Benchmarking compile/report_10k: Analyzing
+compile/report_10k      time:   [6.9676 µs 6.9869 µs 7.0097 µs]
+                        thrpt:  [46.121 MiB/s 46.272 MiB/s 46.400 MiB/s]
+Found 4 outliers among 100 measurements (4.00%)
+  2 (2.00%) high mild
+  2 (2.00%) high severe
+Benchmarking compile/codegen
+Benchmarking compile/codegen: Warming up for 1.0000 s
+Benchmarking compile/codegen: Collecting 100 samples in estimated 3.0268 s (404k iterations)
+Benchmarking compile/codegen: Analyzing
+compile/codegen         time:   [7.4114 µs 7.4384 µs 7.4683 µs]
+                        thrpt:  [59.379 MiB/s 59.617 MiB/s 59.835 MiB/s]
+Found 6 outliers among 100 measurements (6.00%)
+  1 (1.00%) high mild
+  5 (5.00%) high severe
+Benchmarking compile/include_heavy
+Benchmarking compile/include_heavy: Warming up for 1.0000 s
+Benchmarking compile/include_heavy: Collecting 100 samples in estimated 3.0182 s (828k iterations)
+Benchmarking compile/include_heavy: Analyzing
+compile/include_heavy   time:   [3.6523 µs 3.6679 µs 3.6859 µs]
+                        thrpt:  [57.957 MiB/s 58.241 MiB/s 58.491 MiB/s]
+Found 4 outliers among 100 measurements (4.00%)
+  1 (1.00%) high mild
+  3 (3.00%) high severe
+
+Benchmarking cold/basic_static_text
+Benchmarking cold/basic_static_text: Warming up for 1.0000 s
+Benchmarking cold/basic_static_text: Collecting 100 samples in estimated 3.0092 s (611k iterations)
+Benchmarking cold/basic_static_text: Analyzing
+cold/basic_static_text  time:   [4.8901 µs 4.9131 µs 4.9360 µs]
+Found 21 outliers among 100 measurements (21.00%)
+  4 (4.00%) low mild
+  11 (11.00%) high mild
+  6 (6.00%) high severe
+Benchmarking cold/basic_single_variable
+Benchmarking cold/basic_single_variable: Warming up for 1.0000 s
+Benchmarking cold/basic_single_variable: Collecting 100 samples in estimated 3.0057 s (1.1M iterations)
+Benchmarking cold/basic_single_variable: Analyzing
+cold/basic_single_variable
+                        time:   [2.8118 µs 2.8200 µs 2.8286 µs]
+Found 3 outliers among 100 measurements (3.00%)
+  3 (3.00%) high mild
+Benchmarking cold/basic_multiple_variables
+Benchmarking cold/basic_multiple_variables: Warming up for 1.0000 s
+Benchmarking cold/basic_multiple_variables: Collecting 100 samples in estimated 3.0291 s (475k iterations)
+Benchmarking cold/basic_multiple_variables: Analyzing
+cold/basic_multiple_variables
+                        time:   [6.3426 µs 6.3699 µs 6.4007 µs]
+Found 4 outliers among 100 measurements (4.00%)
+  3 (3.00%) high mild
+  1 (1.00%) high severe
+Benchmarking cold/basic_nested_member
+Benchmarking cold/basic_nested_member: Warming up for 1.0000 s
+Benchmarking cold/basic_nested_member: Collecting 100 samples in estimated 3.0973 s (141k iterations)
+Benchmarking cold/basic_nested_member: Analyzing
+cold/basic_nested_member
+                        time:   [21.784 µs 21.837 µs 21.894 µs]
+Found 8 outliers among 100 measurements (8.00%)
+  3 (3.00%) low mild
+  4 (4.00%) high mild
+  1 (1.00%) high severe
+Benchmarking cold/basic_number_format
+Benchmarking cold/basic_number_format: Warming up for 1.0000 s
+Benchmarking cold/basic_number_format: Collecting 100 samples in estimated 3.1367 s (30k iterations)
+Benchmarking cold/basic_number_format: Analyzing
+cold/basic_number_format
+                        time:   [103.39 µs 103.75 µs 104.17 µs]
+Found 4 outliers among 100 measurements (4.00%)
+  2 (2.00%) high mild
+  2 (2.00%) high severe
+Benchmarking cold/basic_number_output
+Benchmarking cold/basic_number_output: Warming up for 1.0000 s
+Benchmarking cold/basic_number_output: Collecting 100 samples in estimated 3.0051 s (50k iterations)
+Benchmarking cold/basic_number_output: Analyzing
+cold/basic_number_output
+                        time:   [58.957 µs 59.106 µs 59.278 µs]
+Found 8 outliers among 100 measurements (8.00%)
+  3 (3.00%) high mild
+  5 (5.00%) high severe
+Benchmarking cold/real_typical_page_10
+Benchmarking cold/real_typical_page_10: Warming up for 1.0000 s
+Benchmarking cold/real_typical_page_10: Collecting 100 samples in estimated 3.0511 s (81k iterations)
+Benchmarking cold/real_typical_page_10: Analyzing
+cold/real_typical_page_10
+                        time:   [37.697 µs 37.891 µs 38.144 µs]
+Found 10 outliers among 100 measurements (10.00%)
+  3 (3.00%) high mild
+  7 (7.00%) high severe
+Benchmarking cold/real_typical_page_100
+Benchmarking cold/real_typical_page_100: Warming up for 1.0000 s
+Benchmarking cold/real_typical_page_100: Collecting 100 samples in estimated 4.1193 s (15k iterations)
+Benchmarking cold/real_typical_page_100: Analyzing
+cold/real_typical_page_100
+                        time:   [271.26 µs 271.94 µs 272.70 µs]
+Found 3 outliers among 100 measurements (3.00%)
+  1 (1.00%) low mild
+  2 (2.00%) high mild
+Benchmarking cold/real_html_page_100
+Benchmarking cold/real_html_page_100: Warming up for 1.0000 s
+Benchmarking cold/real_html_page_100: Collecting 100 samples in estimated 4.2319 s (15k iterations)
+Benchmarking cold/real_html_page_100: Analyzing
+cold/real_html_page_100 time:   [276.75 µs 277.65 µs 278.71 µs]
+Found 10 outliers among 100 measurements (10.00%)
+  1 (1.00%) low mild
+  6 (6.00%) high mild
+  3 (3.00%) high severe
+Benchmarking cold/real_email
+Benchmarking cold/real_email: Warming up for 1.0000 s
+Benchmarking cold/real_email: Collecting 100 samples in estimated 3.1147 s (91k iterations)
+Benchmarking cold/real_email: Analyzing
+cold/real_email         time:   [33.789 µs 33.878 µs 33.987 µs]
+Found 10 outliers among 100 measurements (10.00%)
+  3 (3.00%) low mild
+  1 (1.00%) high mild
+  6 (6.00%) high severe
+Benchmarking cold/real_json_output_1k
+Benchmarking cold/real_json_output_1k: Warming up for 1.0000 s
+Benchmarking cold/real_json_output_1k: Collecting 100 samples in estimated 3.1404 s (2100 iterations)
+Benchmarking cold/real_json_output_1k: Analyzing
+cold/real_json_output_1k
+                        time:   [1.4902 ms 1.4972 ms 1.5068 ms]
+Found 6 outliers among 100 measurements (6.00%)
+  2 (2.00%) high mild
+  4 (4.00%) high severe
+Benchmarking cold/real_report_1k
+Benchmarking cold/real_report_1k: Warming up for 1.0000 s
+Benchmarking cold/real_report_1k: Collecting 100 samples in estimated 3.0272 s (800 iterations)
+Benchmarking cold/real_report_1k: Analyzing
+cold/real_report_1k     time:   [3.7518 ms 3.7619 ms 3.7729 ms]
+Found 2 outliers among 100 measurements (2.00%)
+  1 (1.00%) high mild
+  1 (1.00%) high severe
+Benchmarking cold/real_report_10k
+Benchmarking cold/real_report_10k: Warming up for 1.0000 s
+
+Warning: Unable to complete 100 samples in 3.0s. You may wish to increase target time to 3.8s, or reduce sample count to 70.
+Benchmarking cold/real_report_10k: Collecting 100 samples in estimated 3.8008 s (100 iterations)
+Benchmarking cold/real_report_10k: Analyzing
+cold/real_report_10k    time:   [37.733 ms 37.956 ms 38.217 ms]
+Found 10 outliers among 100 measurements (10.00%)
+  7 (7.00%) high mild
+  3 (3.00%) high severe
+Benchmarking cold/real_codegen
+Benchmarking cold/real_codegen: Warming up for 1.0000 s
+Benchmarking cold/real_codegen: Collecting 100 samples in estimated 4.0056 s (15k iterations)
+Benchmarking cold/real_codegen: Analyzing
+cold/real_codegen       time:   [265.99 µs 266.88 µs 267.90 µs]
+Found 16 outliers among 100 measurements (16.00%)
+  14 (14.00%) high mild
+  2 (2.00%) high severe
+Benchmarking cold/real_include_heavy
+Benchmarking cold/real_include_heavy: Warming up for 1.0000 s
+Benchmarking cold/real_include_heavy: Collecting 100 samples in estimated 3.0560 s (217k iterations)
+Benchmarking cold/real_include_heavy: Analyzing
+cold/real_include_heavy time:   [13.818 µs 13.854 µs 13.899 µs]
+
+Benchmarking reuse/typical_page_10
+Benchmarking reuse/typical_page_10: Warming up for 1.0000 s
+Benchmarking reuse/typical_page_10: Collecting 100 samples in estimated 3.1022 s (106k iterations)
+Benchmarking reuse/typical_page_10: Analyzing
+reuse/typical_page_10   time:   [28.921 µs 28.977 µs 29.042 µs]
+Found 6 outliers among 100 measurements (6.00%)
+  4 (4.00%) high mild
+  2 (2.00%) high severe
+Benchmarking reuse/typical_page_100
+Benchmarking reuse/typical_page_100: Warming up for 1.0000 s
+Benchmarking reuse/typical_page_100: Collecting 100 samples in estimated 3.9899 s (15k iterations)
+Benchmarking reuse/typical_page_100: Analyzing
+reuse/typical_page_100  time:   [259.91 µs 260.56 µs 261.33 µs]
+Found 7 outliers among 100 measurements (7.00%)
+  5 (5.00%) high mild
+  2 (2.00%) high severe
+Benchmarking reuse/html_page_100
+Benchmarking reuse/html_page_100: Warming up for 1.0000 s
+Benchmarking reuse/html_page_100: Collecting 100 samples in estimated 3.9777 s (15k iterations)
+Benchmarking reuse/html_page_100: Analyzing
+reuse/html_page_100     time:   [259.36 µs 260.05 µs 260.86 µs]
+Found 3 outliers among 100 measurements (3.00%)
+  1 (1.00%) high mild
+  2 (2.00%) high severe
+Benchmarking reuse/email
+Benchmarking reuse/email: Warming up for 1.0000 s
+Benchmarking reuse/email: Collecting 100 samples in estimated 3.0338 s (157k iterations)
+Benchmarking reuse/email: Analyzing
+reuse/email             time:   [19.285 µs 19.384 µs 19.496 µs]
+Found 8 outliers among 100 measurements (8.00%)
+  1 (1.00%) low mild
+  4 (4.00%) high mild
+  3 (3.00%) high severe
+Benchmarking reuse/json_output_1k
+Benchmarking reuse/json_output_1k: Warming up for 1.0000 s
+Benchmarking reuse/json_output_1k: Collecting 100 samples in estimated 3.1199 s (2100 iterations)
+Benchmarking reuse/json_output_1k: Analyzing
+reuse/json_output_1k    time:   [1.4747 ms 1.4780 ms 1.4817 ms]
+Found 5 outliers among 100 measurements (5.00%)
+  3 (3.00%) high mild
+  2 (2.00%) high severe
+Benchmarking reuse/report_1k
+Benchmarking reuse/report_1k: Warming up for 1.0000 s
+Benchmarking reuse/report_1k: Collecting 100 samples in estimated 3.0414 s (800 iterations)
+Benchmarking reuse/report_1k: Analyzing
+reuse/report_1k         time:   [3.7604 ms 3.7723 ms 3.7845 ms]
+Benchmarking reuse/report_10k
+Benchmarking reuse/report_10k: Warming up for 1.0000 s
+
+Warning: Unable to complete 100 samples in 3.0s. You may wish to increase target time to 3.7s, or reduce sample count to 80.
+Benchmarking reuse/report_10k: Collecting 100 samples in estimated 3.7450 s (100 iterations)
+Benchmarking reuse/report_10k: Analyzing
+reuse/report_10k        time:   [37.557 ms 37.695 ms 37.847 ms]
+Found 6 outliers among 100 measurements (6.00%)
+  4 (4.00%) high mild
+  2 (2.00%) high severe
+Benchmarking reuse/codegen
+Benchmarking reuse/codegen: Warming up for 1.0000 s
+Benchmarking reuse/codegen: Collecting 100 samples in estimated 3.9001 s (15k iterations)
+Benchmarking reuse/codegen: Analyzing
+reuse/codegen           time:   [255.93 µs 256.80 µs 257.76 µs]
+Found 6 outliers among 100 measurements (6.00%)
+  5 (5.00%) high mild
+  1 (1.00%) high severe
+Benchmarking reuse/include_heavy
+Benchmarking reuse/include_heavy: Warming up for 1.0000 s
+Benchmarking reuse/include_heavy: Collecting 100 samples in estimated 3.0352 s (323k iterations)
+Benchmarking reuse/include_heavy: Analyzing
+reuse/include_heavy     time:   [9.2807 µs 9.3052 µs 9.3314 µs]
+Found 4 outliers among 100 measurements (4.00%)
+  4 (4.00%) high mild
+
+Benchmarking serde/to_value/10
+Benchmarking serde/to_value/10: Warming up for 1.0000 s
+Benchmarking serde/to_value/10: Collecting 100 samples in estimated 3.0025 s (656k iterations)
+Benchmarking serde/to_value/10: Analyzing
+serde/to_value/10       time:   [4.5837 µs 4.5952 µs 4.6110 µs]
+Found 10 outliers among 100 measurements (10.00%)
+  6 (6.00%) high mild
+  4 (4.00%) high severe
+Benchmarking serde/typical_page_render/10
+Benchmarking serde/typical_page_render/10: Warming up for 1.0000 s
+Benchmarking serde/typical_page_render/10: Collecting 100 samples in estimated 3.1195 s (91k iterations)
+Benchmarking serde/typical_page_render/10: Analyzing
+serde/typical_page_render/10
+                        time:   [34.783 µs 34.894 µs 35.018 µs]
+Found 2 outliers among 100 measurements (2.00%)
+  2 (2.00%) high mild
+Benchmarking serde/to_value/100
+Benchmarking serde/to_value/100: Warming up for 1.0000 s
+Benchmarking serde/to_value/100: Collecting 100 samples in estimated 3.0090 s (71k iterations)
+Benchmarking serde/to_value/100: Analyzing
+serde/to_value/100      time:   [42.876 µs 43.263 µs 43.705 µs]
+Found 8 outliers among 100 measurements (8.00%)
+  1 (1.00%) low mild
+  4 (4.00%) high mild
+  3 (3.00%) high severe
+Benchmarking serde/typical_page_render/100
+Benchmarking serde/typical_page_render/100: Warming up for 1.0000 s
+Benchmarking serde/typical_page_render/100: Collecting 100 samples in estimated 3.0764 s (10k iterations)
+Benchmarking serde/typical_page_render/100: Analyzing
+serde/typical_page_render/100
+                        time:   [305.01 µs 305.86 µs 306.81 µs]
+Found 4 outliers among 100 measurements (4.00%)
+  1 (1.00%) low mild
+  3 (3.00%) high mild
+
+Benchmarking expression/evaluate_rule
+Benchmarking expression/evaluate_rule: Warming up for 1.0000 s
+Benchmarking expression/evaluate_rule: Collecting 100 samples in estimated 3.0036 s (2.4M iterations)
+Benchmarking expression/evaluate_rule: Analyzing
+expression/evaluate_rule
+                        time:   [1.2240 µs 1.2292 µs 1.2361 µs]
+Found 2 outliers among 100 measurements (2.00%)
+  1 (1.00%) high mild
+  1 (1.00%) high severe
+Benchmarking expression/evaluate_script
+Benchmarking expression/evaluate_script: Warming up for 1.0000 s
+Benchmarking expression/evaluate_script: Collecting 100 samples in estimated 3.0015 s (2.7M iterations)
+Benchmarking expression/evaluate_script: Analyzing
+expression/evaluate_script
+                        time:   [1.0928 µs 1.0955 µs 1.0985 µs]
+Found 3 outliers among 100 measurements (3.00%)
+  3 (3.00%) high mild
+

@@ -137,6 +137,8 @@ pub(crate) fn strftime(
         }
         Ok(())
     };
+    // UTF-16 length of `out[..counted]` (checking stays linear)
+    let (mut units, mut counted) = (0usize, 0usize);
     let mut i = 0;
     while i < chars.len() {
         let c = chars[i];
@@ -158,7 +160,9 @@ pub(crate) fn strftime(
         } else {
             out.push(c);
         }
-        check(crate::util::utf16_len(&out))?;
+        units += crate::util::utf16_len(&out[counted..]);
+        counted = out.len();
+        check(units)?;
         i += 1;
     }
     Ok(out)
@@ -262,7 +266,7 @@ fn add_ticks(args: &Args, date: &Value, value: f64, ticks_per_unit: i64) -> Resu
 
 /// The current `date.format` of a render.
 fn current_format(ctx: &Context<'_>) -> String {
-    if let Some(Value::Object(date)) = ctx.builtins().get("date")
+    if let Some(Value::Object(date)) = ctx.builtin("date")
         && let Some(Value::String(f)) = date.get("format")
     {
         return f.to_string();

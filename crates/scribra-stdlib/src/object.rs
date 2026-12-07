@@ -104,10 +104,11 @@ fn format_timespan(t: TimeSpan, format: &str) -> std::result::Result<String, Str
         custom => {
             let chars: Vec<char> = custom.chars().collect();
             let mut out = String::new();
+            let mut runs = crate::util::Runs::default();
             let mut i = 0;
             while i < chars.len() {
                 let c = chars[i];
-                let n = chars[i..].iter().take_while(|&&x| x == c).count();
+                let n = runs.len_at(&chars, i);
                 match c {
                     'd' => {
                         let _ = write!(out, "{:0width$}", days, width = n);
@@ -179,11 +180,17 @@ struct JsonWriter<'a, 'c, 'o> {
     args: &'a Args,
     out: String,
     path: Vec<usize>,
+    /// UTF-16 length of `out[..counted]`: `check` measures only what was
+    /// written since the last check, so checking stays linear overall.
+    units: usize,
+    counted: usize,
 }
 
 impl JsonWriter<'_, '_, '_> {
-    fn check(&self) -> Result<()> {
-        verify_len(self.ctx, self.args, utf16_len(&self.out) as u64)
+    fn check(&mut self) -> Result<()> {
+        self.units += utf16_len(&self.out[self.counted..]);
+        self.counted = self.out.len();
+        verify_len(self.ctx, self.args, self.units as u64)
     }
 
     fn too_deep(&self) -> RuntimeError {
@@ -417,7 +424,7 @@ pub(crate) fn namespace() -> Object {
         if let Value::Function(_) = value {
             return Err(fail(args, "Can not serialize functions to JSON. (Parameter 'value')"));
         }
-        let mut writer = JsonWriter { ctx, args, out: String::new(), path: Vec::new() };
+        let mut writer = JsonWriter { ctx, args, out: String::new(), path: Vec::new(), units: 0, counted: 0 };
         writer.ctx.enter_loop_scope();
         let result = writer.value(&value, 0);
         writer.ctx.exit_loop_scope();

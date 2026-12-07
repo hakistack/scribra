@@ -1,0 +1,10 @@
+workload                            samples         p50         p95         p99         max
+real/typical_page_10                  25458    58.12 µs    60.88 µs    67.58 µs     4.46 ms
+real/typical_page_100                  2882   519.33 µs   541.54 µs   596.54 µs   934.75 µs
+real/html_page_100                     2920   510.67 µs   540.25 µs   619.25 µs     3.94 ms
+real/email                            40016    37.25 µs    39.00 µs    43.54 µs   278.42 µs
+real/json_output_1k                     498     3.08 ms     3.17 ms     3.48 ms     3.90 ms
+real/report_1k                          200     7.21 ms     7.78 ms     8.50 ms     8.60 ms
+real/report_10k                          50    72.27 ms    82.19 ms    85.83 ms    85.83 ms
+real/codegen                           2969   501.88 µs   523.58 µs   575.33 µs   690.62 µs
+real/include_heavy                    76950    19.17 µs    20.08 µs    21.71 µs   135.79 µs

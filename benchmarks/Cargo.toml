@@ -1,0 +1,26 @@
+[package]
+name = "scribra-benchmarks"
+description = "Benchmark workloads, allocation, latency, concurrency and streaming measurements for Scribra"
+publish = false
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+
+[dependencies]
+scribra = { workspace = true, features = ["serde", "stdlib", "html"] }
+serde = { workspace = true }
+dhat = "0.3.3"
+
+[dev-dependencies]
+criterion.workspace = true
+
+[lints]
+workspace = true
+
+[[bench]]
+name = "workloads"
+harness = false

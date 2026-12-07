@@ -91,6 +91,8 @@ jobs:
         working-directory: fuzz
         run: |
           cargo fuzz build
-          for target in lexer parser template_render script_eval expression_eval; do
-            cargo fuzz run "$target" -- -max_total_time=30 -max_len=512 -rss_limit_mb=2048
+          # every target (`cargo fuzz list`), so new targets are never skipped;
+          # `-timeout` fails inputs that run for seconds (quadratic paths)
+          for target in $(cargo fuzz list); do
+            cargo fuzz run "$target" -- -max_total_time=30 -max_len=4096 -timeout=10 -rss_limit_mb=2048
           done

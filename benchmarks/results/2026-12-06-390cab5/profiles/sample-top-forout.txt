@@ -1,0 +1,35 @@
+Sort by top of stack, same collapsed (when >= 5):
+        _RINvMst_NtCsk6hQSpuHhKs_15scribra_runtime5valueNtB6_6Object11insert_manyATReNtB6_5ValueEj7_EB8_  (in profile)        515
+        _RNvMs_NtCsk6hQSpuHhKs_15scribra_runtime6interpNtNtB6_7context7Context10eval_block  (in profile)        492
+        _RNvMs_NtCsk6hQSpuHhKs_15scribra_runtime6interpNtNtB6_7context7Context15eval_stmt_inner  (in profile)        397
+        _platform_memcmp  (in libsystem_platform.dylib)        395
+        _RINvNtCsaHfKWZq67oM_4core3ptr9drop_glueNtNtCsk6hQSpuHhKs_15scribra_runtime5value5ValueEBF_  (in profile)        353
+        _RNvMs3_NtCsk6hQSpuHhKs_15scribra_runtime7contextNtB5_7Context11check_abort  (in profile)        201
+        _platform_memmove  (in libsystem_platform.dylib)        164
+        _RNvMs3_NtCsk6hQSpuHhKs_15scribra_runtime7contextNtB5_7Context11write_chunk  (in profile)        150
+        _RNvMs_NtCsk6hQSpuHhKs_15scribra_runtime6interpNtNtB6_7context7Context9eval_stmt  (in profile)        150
+        _RNvMst_NtCsk6hQSpuHhKs_15scribra_runtime5valueNtB5_6Object3get  (in profile)        126
+        _RNvMst_NtCsk6hQSpuHhKs_15scribra_runtime5valueNtB5_6Object10set_shared  (in profile)        104
+        _RNvMs3_NtCsk6hQSpuHhKs_15scribra_runtime7contextNtB5_7Context11write_value  (in profile)        103
+        DYLD-STUB$$memcmp  (in profile)        97
+        _RNvMs3_NtCsk6hQSpuHhKs_15scribra_runtime7contextNtB5_7Context5write  (in profile)        97
+        _RNvMs3_NtCsk6hQSpuHhKs_15scribra_runtime7contextNtB5_7Context17set_loop_variable  (in profile)        73
+        _RNvMs_NtCsk6hQSpuHhKs_15scribra_runtime6interpNtNtB6_7context7Context8get_path  (in profile)        72
+        _RNvMs_NtCsk6hQSpuHhKs_15scribra_runtime6interpNtNtB6_7context7Context9eval_mode  (in profile)        72
+        _RNvNtCsk6hQSpuHhKs_15scribra_runtime7context9utf16_len  (in profile)        67
+        _RNvNtNtCsaHfKWZq67oM_4core3str8converts9from_utf8  (in profile)        65
+        _RNvMs3_NtCsk6hQSpuHhKs_15scribra_runtime7contextNtB5_7Context16try_get_variable  (in profile)        61
+        _RNvMs_NtCsk6hQSpuHhKs_15scribra_runtime6interpNtNtB6_7context7Context15eval_mode_inner  (in profile)        61
+        _RNvMsw_NtCsk6hQSpuHhKs_15scribra_runtime5valueNtB5_5Range3get  (in profile)        56
+        DYLD-STUB$$memcpy  (in profile)        53
+        _RNvMs3_NtCsk6hQSpuHhKs_15scribra_runtime7contextNtB5_7Context12get_variable  (in profile)        53
+        _RNvXNtCsk6hQSpuHhKs_15scribra_runtime6outputNtNtCsknDr5v74dwp_5alloc6string6StringNtB2_6Output9write_str  (in profile)        49
+        _RNvNtCsk6hQSpuHhKs_15scribra_runtime3ops12values_equal  (in profile)        39
+        _RNvMs1_NtCsk6hQSpuHhKs_15scribra_runtime6interpNtB5_10LoopWindow7is_last  (in profile)        38
+        _RNvMs1_NtCsk6hQSpuHhKs_15scribra_runtime6interpNtB5_10LoopWindow3get  (in profile)        22
+        _RNvXs_NtCsk6hQSpuHhKs_15scribra_runtime6outputQDNtB4_6OutputEL_BK_9write_strCs3jDpJvQqprE_7scribra  (in profile)        17
+        _RNvMs3_NtCsk6hQSpuHhKs_15scribra_runtime7contextNtB5_7Context9step_loop  (in profile)        14
+        _RNvXsx_NtCsk6hQSpuHhKs_15scribra_runtime5valueNtB5_5ValueNtNtCsaHfKWZq67oM_4core5clone5Clone5clone  (in profile)        11
+        _RNvMs1_NtCsk6hQSpuHhKs_15scribra_runtime6interpNtB5_10LoopWindow8modified  (in profile)        10
+        _RNvMs0_NtCsk6hQSpuHhKs_15scribra_runtime6interpNtB5_10LoopSource3get  (in profile)        8
+

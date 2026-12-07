@@ -33,7 +33,8 @@ recursive depth limit, near to stack overflow".
    recursion point goes through it:
    - parser: `Parser::parse_block` and `Parser::parse_expression`;
    - interpreter: `eval_stmt` and `eval_mode` in
-     `scribra-runtime/src/interp.rs`.
+     `scribra-runtime/src/interp.rs`. (Amended by ADR 0020: the interpreter
+     calls `grow` on one frame in 4.)
 2. **Bound the total with a logical native depth.**
    `Context::enter_native(span)` / `leave_native` wrap the same two
    interpreter functions.

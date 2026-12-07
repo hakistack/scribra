@@ -7,7 +7,8 @@
 use scribra_runtime::{Args, Context, Function, Object, ParamKind, Result, Span, Value};
 
 use crate::util::{
-    Ns, array, display, dotnet_equals, enumerate, fail, int_arg, iterator, opt, opt_str, req, sort_compare,
+    EqKey, Ns, array, count_items, display, dotnet_equals, enumerate, fail, int_arg, iterator, opt, opt_str, req,
+    sort_compare, sortable,
 };
 
 use ParamKind::{Any, Enumerable, Int, List, OptionalString as Str};
@@ -256,7 +257,15 @@ pub(crate) fn namespace() -> Object {
             return Ok(Value::Null);
         }
         let count = int_arg(args.get(1)).max(0) as usize;
-        let list: Vec<Value> = items(ctx, args, 0)?.into_iter().take(count).collect();
+        let list: Vec<Value> = match args.get(0) {
+            // the budget counts every item (like `enumerate`); only the kept
+            // ones are copied
+            Value::Array(a) => {
+                count_items(ctx, args.span(), a.len())?;
+                a.to_vec_range(0..count.min(a.len()))
+            }
+            _ => items(ctx, args, 0)?.into_iter().take(count).collect(),
+        };
         Ok(iterator(ctx, list))
     });
     ns.add("map", &[req("list", Any), req("member", Str)], |ctx, args| {
@@ -286,7 +295,14 @@ pub(crate) fn namespace() -> Object {
             return Ok(Value::Null);
         }
         let index = int_arg(args.get(1)).max(0) as usize;
-        let list: Vec<Value> = items(ctx, args, 0)?.into_iter().skip(index).collect();
+        let list: Vec<Value> = match args.get(0) {
+            Value::Array(a) => {
+                count_items(ctx, args.span(), a.len())?;
+                let len = a.len();
+                a.to_vec_range(index.min(len)..len)
+            }
+            _ => items(ctx, args, 0)?.into_iter().skip(index).collect(),
+        };
         Ok(iterator(ctx, list))
     });
     ns.add("remove_at", &[req("list", List), req("index", Int)], |ctx, args| {
@@ -345,21 +361,16 @@ pub(crate) fn namespace() -> Object {
             }
             keys
         };
-        let mut order: Vec<usize> = (0..values.len()).collect();
         // The reference engine reports only the outer message; the
         // comparison failure ("Object must be of type X.") is its inner
-        // exception, which users do not see.
-        let mut failed = false;
-        order.sort_by(|&a, &b| match sort_compare(&keys[a], &keys[b]) {
-            Ok(o) => o,
-            Err(_) => {
-                failed = true;
-                std::cmp::Ordering::Equal
-            }
-        });
-        if failed {
+        // exception, which users do not see. The keys are checked before
+        // sorting: a comparator that fails on some pairs is not a total
+        // order, which `sort_by` may answer with a panic.
+        if !sortable(&keys) {
             return Err(fail(args, "Failed to compare two elements in the array."));
         }
+        let mut order: Vec<usize> = (0..values.len()).collect();
+        order.sort_by(|&a, &b| sort_compare(&keys[a], &keys[b]).unwrap_or(std::cmp::Ordering::Equal));
         let sorted: Vec<Value> = order.into_iter().map(|i| std::mem::take(&mut values[i])).collect();
         Ok(array(ctx, sorted))
     });
@@ -367,20 +378,40 @@ pub(crate) fn namespace() -> Object {
         if args.get(0).is_null() {
             return Ok(Value::Null);
         }
-        let mut out: Vec<Value> = Vec::new();
-        for item in items(ctx, args, 0)? {
-            if !out.iter().any(|v| dotnet_equals(v, &item)) {
-                out.push(item);
-            }
-        }
+        // scalars are found by hash; other kinds (compared by reference or
+        // structure) by a scan of the other kinds kept so far
+        let items = items(ctx, args, 0)?;
+        let first: Vec<bool> = {
+            let mut seen: std::collections::HashSet<EqKey<'_>> = std::collections::HashSet::new();
+            let mut others: Vec<&Value> = Vec::new();
+            items
+                .iter()
+                .map(|item| match EqKey::of(item) {
+                    Some(key) => seen.insert(key),
+                    None if others.iter().any(|v| dotnet_equals(v, item)) => false,
+                    None => {
+                        others.push(item);
+                        true
+                    }
+                })
+                .collect()
+        };
+        let out: Vec<Value> = items.into_iter().zip(first).filter_map(|(item, first)| first.then_some(item)).collect();
         Ok(iterator(ctx, out))
     });
     ns.add("contains", &[req("list", Enumerable), req("item", Any)], |ctx, args| {
         if args.get(0).is_null() {
             return Ok(Value::Bool(false));
         }
-        let item = args.get(1).clone();
-        Ok(Value::Bool(items(ctx, args, 0)?.iter().any(|v| dotnet_equals(v, &item))))
+        let item = args.get(1);
+        Ok(Value::Bool(match args.get(0) {
+            // read in place: `dotnet_equals` runs no template code
+            Value::Array(a) => {
+                count_items(ctx, args.span(), a.len())?;
+                a.with_items(|values| values.iter().any(|v| dotnet_equals(v, item)))
+            }
+            _ => items(ctx, args, 0)?.iter().any(|v| dotnet_equals(v, item)),
+        }))
     });
     ns.finish()
 }

@@ -4,7 +4,8 @@
 //! variants are reference counted. Arrays and objects have **reference
 //! semantics**, as in the reference engine: `b = a; b[0] = 5` mutates the
 //! array seen through `a`. They are therefore shared through an `Arc` with a
-//! single `RwLock` per collection, which keeps every value `Send + Sync` so
+//! single `RwLock` per collection (or no lock once sealed, see
+//! [`Value::seal`]), which keeps every value `Send + Sync` so
 //! host data can be shared across threads and renders.
 //!
 //! The lock is an implementation detail behind [`Array`] and [`Object`]:
@@ -12,7 +13,8 @@
 //! deadlock on a collection.
 
 use std::fmt;
-use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use indexmap::IndexMap;
 use num_bigint::BigInt;
@@ -178,6 +180,37 @@ impl Value {
         }
     }
 
+    /// Seals the value recursively: its arrays and objects become read-only
+    /// for good, and reading them takes no lock and writes no shared
+    /// memory, so threads rendering over one sealed model do not contend.
+    ///
+    /// Sealing cannot be undone. On a sealed collection, changes that
+    /// respect read-only flags fail as on a frozen one, and the host-setup
+    /// methods that ignore them (`insert`, `insert_many`, `clear`,
+    /// `replace_keeping_flags`, `set_member_readonly`, `set_readonly`,
+    /// `import` into it) do nothing. [`crate::Value`]s built by the serde
+    /// bridge (`scribra::to_value`) and the engine's builtins and globals
+    /// are sealed. Seal a model you build by hand and share between renders
+    /// once it is complete.
+    pub fn seal(&self) {
+        let mut stack = vec![self.clone()];
+        while let Some(v) = stack.pop() {
+            match v {
+                Value::Array(a) if a.seal_one() => {
+                    if let Some(items) = a.sealed_items() {
+                        stack.extend(items.iter().filter(|v| v.is_collection()).cloned());
+                    }
+                }
+                Value::Object(o) if o.seal_one() => {
+                    if let Some(data) = o.0.sealed() {
+                        stack.extend(data.map.values().map(|s| &s.value).filter(|v| v.is_collection()).cloned());
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
     /// Freezes the value recursively: arrays and objects become read-only.
     /// Used for host input data shared between renders.
     pub fn freeze(&self) {
@@ -189,23 +222,18 @@ impl Value {
                 break;
             }
             match v {
-                Value::Array(a) => {
-                    if a.is_readonly() {
-                        continue;
-                    }
-                    a.set_readonly(true);
-                    stack.extend(a.to_vec());
-                }
-                Value::Object(o) => {
-                    if o.is_readonly() {
-                        continue;
-                    }
-                    o.set_readonly(true);
-                    stack.extend(o.values());
-                }
+                Value::Array(a) => a.freeze_one(&mut stack),
+                Value::Object(o) => o.freeze_one(&mut stack),
                 _ => {}
             }
         }
+    }
+
+    /// An array or an object: the values [`Self::freeze`] and
+    /// [`Self::seal`] descend into.
+    #[inline]
+    fn is_collection(&self) -> bool {
+        matches!(self, Value::Array(_) | Value::Object(_))
     }
 }
 
@@ -367,6 +395,114 @@ fn write<T>(lock: &RwLock<T>) -> RwLockWriteGuard<'_, T> {
     lock.write().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// The storage of an array or object: behind a lock while it can change,
+/// and, once sealed ([`Value::seal`]), immutable and read without any lock.
+///
+/// Sealing moves the data out of the lock into a `OnceLock`. Readers check
+/// the sealed copy first, then take the lock and check again (a reader
+/// that waited for the lock while the data was being sealed finds it
+/// there). After sealing, the locked copy is an empty, read-only
+/// placeholder: changes that respect read-only flags fail, and the few
+/// host-setup changes that ignore them do nothing.
+pub(crate) struct Storage<T> {
+    sealed: OnceLock<T>,
+    live: RwLock<T>,
+    /// Changes whenever an object gains or loses a member (with its
+    /// `version`, under the write lock), and can be read without the lock:
+    /// the render's variable cache checks it to know that a scope object
+    /// still lacks a name ([`Object::stamp`]).
+    stamp: AtomicU64,
+}
+
+impl<T: Default> Default for Storage<T> {
+    fn default() -> Self {
+        Self::new(T::default())
+    }
+}
+
+/// A read view of a collection's data (see [`Storage`]).
+pub(crate) enum DataRef<'a, T> {
+    Sealed(&'a T),
+    Live(RwLockReadGuard<'a, T>),
+}
+
+impl<T> std::ops::Deref for DataRef<'_, T> {
+    type Target = T;
+
+    #[inline]
+    fn deref(&self) -> &T {
+        match self {
+            DataRef::Sealed(data) => data,
+            DataRef::Live(guard) => guard,
+        }
+    }
+}
+
+impl<T> Storage<T> {
+    fn new(data: T) -> Self {
+        Self { sealed: OnceLock::new(), live: RwLock::new(data), stamp: AtomicU64::new(0) }
+    }
+
+    /// Storage sealed from the start: `data` never goes through the lock,
+    /// and `placeholder` (marked like the one [`Self::seal`] leaves) stays
+    /// behind it.
+    fn new_sealed(data: T, placeholder: T) -> Self {
+        Self { sealed: OnceLock::from(data), live: RwLock::new(placeholder), stamp: AtomicU64::new(0) }
+    }
+
+    #[inline]
+    fn read(&self) -> DataRef<'_, T> {
+        if let Some(data) = self.sealed.get() {
+            return DataRef::Sealed(data);
+        }
+        let guard = read(&self.live);
+        match self.sealed.get() {
+            Some(data) => DataRef::Sealed(data),
+            None => DataRef::Live(guard),
+        }
+    }
+
+    #[inline]
+    fn write(&self) -> RwLockWriteGuard<'_, T> {
+        write(&self.live)
+    }
+
+    /// Marks a change of members (see [`Self::stamp`](field@Storage::stamp)).
+    #[inline]
+    fn touch(&self) {
+        self.stamp.fetch_add(1, Ordering::Release);
+    }
+
+    #[inline]
+    fn sealed(&self) -> Option<&T> {
+        self.sealed.get()
+    }
+
+    fn is_sealed(&self) -> bool {
+        self.sealed.get().is_some()
+    }
+}
+
+impl<T: Default> Storage<T> {
+    /// Moves the data to the sealed copy, after `mark` (which also runs on
+    /// the placeholder left behind). `false` when it was already sealed.
+    fn seal(&self, mark: impl Fn(&mut T)) -> bool {
+        if self.is_sealed() {
+            return false;
+        }
+        let mut live = self.write();
+        if self.is_sealed() {
+            return false;
+        }
+        let mut data = std::mem::take(&mut *live);
+        mark(&mut data);
+        mark(&mut live);
+        // the write lock is held: nobody else can be sealing
+        let _ = self.sealed.set(data);
+        true
+    }
+}
+
 /// Error returned when mutating a read-only collection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ReadOnlyError;
@@ -387,7 +523,7 @@ pub(crate) struct ArrayData {
 
 /// A shared, growable array of values.
 #[derive(Clone, Default)]
-pub struct Array(Arc<RwLock<ArrayData>>);
+pub struct Array(Arc<Storage<ArrayData>>);
 
 impl fmt::Debug for Array {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -403,20 +539,31 @@ impl Array {
 
     /// Creates an array from values.
     pub fn from_vec(items: Vec<Value>) -> Self {
-        Array(Arc::new(RwLock::new(ArrayData { items, readonly: false, iterator: false, members: None, version: 0 })))
+        Array(Arc::new(Storage::new(ArrayData { items, readonly: false, iterator: false, members: None, version: 0 })))
+    }
+
+    /// Creates a sealed array (see [`Value::seal`]): read-only for good and
+    /// read without locks. Collections among the items are sealed too.
+    /// Cheaper than [`Self::from_vec`] followed by [`Value::seal`].
+    pub fn sealed(items: Vec<Value>) -> Self {
+        for item in items.iter().filter(|v| v.is_collection()) {
+            item.seal();
+        }
+        let data = ArrayData { items, readonly: true, iterator: false, members: None, version: 0 };
+        Array(Arc::new(Storage::new_sealed(data, ArrayData { readonly: true, ..ArrayData::default() })))
     }
 
     /// Creates an array standing for a lazy sequence of the reference
     /// engine (results of `array.filter`, `array.limit`, ...).
     pub fn new_iterator(items: Vec<Value>) -> Self {
         let array = Self::from_vec(items);
-        write(&array.0).iterator = true;
+        array.0.write().iterator = true;
         array
     }
 
     /// Whether this array stands for a lazy sequence.
     pub fn is_iterator(&self) -> bool {
-        read(&self.0).iterator
+        self.0.read().iterator
     }
 
     /// Creates an empty array with capacity.
@@ -426,7 +573,7 @@ impl Array {
 
     /// Number of items.
     pub fn len(&self) -> usize {
-        read(&self.0).items.len()
+        self.0.read().items.len()
     }
 
     /// `true` when there are no items.
@@ -436,17 +583,35 @@ impl Array {
 
     /// Returns the item at `index`.
     pub fn get(&self, index: usize) -> Option<Value> {
-        read(&self.0).items.get(index).cloned()
+        self.0.read().items.get(index).cloned()
+    }
+
+    /// The item at `index` and the number of items, read under one lock.
+    pub(crate) fn get_with_len(&self, index: usize) -> (Option<Value>, usize) {
+        let data = self.0.read();
+        (data.items.get(index).cloned(), data.items.len())
+    }
+
+    /// The number of items and [`Self::version`], read under one lock.
+    pub(crate) fn len_and_version(&self) -> (usize, u64) {
+        let data = self.0.read();
+        (data.items.len(), data.version)
     }
 
     /// Sets the item at `index`, growing the array with `null`s if needed
     /// (like the reference `ScriptArray` indexer).
     pub fn set(&self, index: usize, value: Value) -> Result<(), ReadOnlyError> {
-        let mut data = write(&self.0);
+        let mut data = self.0.write();
         if data.readonly {
             return Err(ReadOnlyError);
         }
         if index >= data.items.len() {
+            // reserve first: an impossible size fails here instead of aborting
+            // (callers check the collection budget before growing)
+            let extra = index + 1 - data.items.len();
+            if data.items.try_reserve_exact(extra).is_err() {
+                return Err(ReadOnlyError);
+            }
             data.items.resize(index + 1, Value::Null);
         }
         data.items[index] = value;
@@ -456,7 +621,7 @@ impl Array {
 
     /// Appends a value.
     pub fn push(&self, value: Value) -> Result<(), ReadOnlyError> {
-        let mut data = write(&self.0);
+        let mut data = self.0.write();
         if data.readonly {
             return Err(ReadOnlyError);
         }
@@ -467,7 +632,7 @@ impl Array {
 
     /// Inserts a value at `index` (clamped to the length).
     pub fn insert(&self, index: usize, value: Value) -> Result<(), ReadOnlyError> {
-        let mut data = write(&self.0);
+        let mut data = self.0.write();
         if data.readonly {
             return Err(ReadOnlyError);
         }
@@ -479,7 +644,7 @@ impl Array {
 
     /// Removes the value at `index`.
     pub fn remove(&self, index: usize) -> Result<Option<Value>, ReadOnlyError> {
-        let mut data = write(&self.0);
+        let mut data = self.0.write();
         if data.readonly {
             return Err(ReadOnlyError);
         }
@@ -493,7 +658,7 @@ impl Array {
 
     /// Removes every item.
     pub fn clear(&self) -> Result<(), ReadOnlyError> {
-        let mut data = write(&self.0);
+        let mut data = self.0.write();
         if data.readonly {
             return Err(ReadOnlyError);
         }
@@ -505,7 +670,7 @@ impl Array {
     /// Clears the array even when read-only, dropping member values. Used to
     /// break reference cycles at the end of a render.
     pub(crate) fn force_clear(&self) {
-        let mut data = write(&self.0);
+        let mut data = self.0.write();
         data.items = Vec::new();
         data.members = None;
         data.version += 1;
@@ -513,12 +678,12 @@ impl Array {
 
     /// A snapshot of the items (cheap: values are reference counted).
     pub fn to_vec(&self) -> Vec<Value> {
-        read(&self.0).items.clone()
+        self.0.read().items.clone()
     }
 
     /// Copies the items in `range` (clamped to the current length).
     pub fn to_vec_range(&self, range: std::ops::Range<usize>) -> Vec<Value> {
-        let data = read(&self.0);
+        let data = self.0.read();
         let end = range.end.min(data.items.len());
         let start = range.start.min(end);
         data.items[start..end].to_vec()
@@ -526,23 +691,57 @@ impl Array {
 
     /// Modification counter of the items (see [`Object::version`]).
     pub fn version(&self) -> u64 {
-        read(&self.0).version
+        self.0.read().version
     }
 
     /// Runs `f` with a borrowed view of the items. `f` must not call back
     /// into the script engine.
     pub fn with_items<R>(&self, f: impl FnOnce(&[Value]) -> R) -> R {
-        f(&read(&self.0).items)
+        f(&self.0.read().items)
     }
 
     /// Whether the array is read-only.
     pub fn is_readonly(&self) -> bool {
-        read(&self.0).readonly
+        self.0.read().readonly
     }
 
-    /// Makes the array read-only (or writable).
+    /// Makes the array read-only (or writable). A sealed array stays
+    /// read-only.
     pub fn set_readonly(&self, readonly: bool) {
-        write(&self.0).readonly = readonly;
+        let mut data = self.0.write();
+        if !self.0.is_sealed() {
+            data.readonly = readonly;
+        }
+    }
+
+    /// Whether the array is sealed (see [`Value::seal`]).
+    pub fn is_sealed(&self) -> bool {
+        self.0.is_sealed()
+    }
+
+    fn seal_one(&self) -> bool {
+        self.0.seal(|d| d.readonly = true)
+    }
+
+    /// Makes this array read-only and queues its collections on `stack`
+    /// (one step of [`Value::freeze`]). Nothing when it already was.
+    fn freeze_one(&self, stack: &mut Vec<Value>) {
+        if self.0.is_sealed() {
+            return;
+        }
+        let mut data = self.0.write();
+        if data.readonly {
+            return;
+        }
+        data.readonly = true;
+        stack.extend(data.items.iter().filter(|v| v.is_collection()).cloned());
+    }
+
+    /// The items of a sealed array, borrowed without a lock; `None` when
+    /// the array is not sealed.
+    #[inline]
+    pub fn sealed_items(&self) -> Option<&[Value]> {
+        self.0.sealed().map(|d| d.items.as_slice())
     }
 
     /// Reference identity.
@@ -557,8 +756,8 @@ impl Array {
 
     /// A shallow copy (new array, same item references).
     pub fn shallow_clone(&self) -> Array {
-        let data = read(&self.0);
-        Array(Arc::new(RwLock::new(ArrayData {
+        let data = self.0.read();
+        Array(Arc::new(Storage::new(ArrayData {
             items: data.items.clone(),
             readonly: false,
             iterator: false,
@@ -569,12 +768,12 @@ impl Array {
 
     /// Gets an extra named member.
     pub fn get_member(&self, name: &str) -> Option<Value> {
-        read(&self.0).members.as_ref().and_then(|m| m.get(name).cloned())
+        self.0.read().members.as_ref().and_then(|m| m.get(name).cloned())
     }
 
     /// Sets an extra named member.
     pub fn set_member(&self, name: &str, value: Value) -> Result<(), ReadOnlyError> {
-        let mut data = write(&self.0);
+        let mut data = self.0.write();
         if data.readonly {
             return Err(ReadOnlyError);
         }
@@ -584,7 +783,7 @@ impl Array {
 
     /// Names of the extra members.
     pub fn member_names(&self) -> Vec<Arc<str>> {
-        read(&self.0).members.as_ref().map(|m| m.keys().cloned().collect()).unwrap_or_default()
+        self.0.read().members.as_ref().map(|m| m.keys().cloned().collect()).unwrap_or_default()
     }
 
     pub(crate) fn weak(&self) -> WeakCollection {
@@ -599,9 +798,340 @@ struct Slot {
     readonly: bool,
 }
 
+/// Objects with at most this many members keep them in a vector searched
+/// in order: comparing a few short names costs less than hashing one, and
+/// most objects are small (rows, `for`, scopes). Bigger ones use a map.
+const SMALL_OBJECT: usize = 8;
+
+/// Whether two member names are equal: length and first byte first, so
+/// most different names never reach `memcmp`.
+#[inline]
+fn same_name(a: &str, b: &str) -> bool {
+    a.len() == b.len() && a.as_bytes().first() == b.as_bytes().first() && a == b
+}
+
+/// The member map of a big object. Its hasher is chosen per map: seeded
+/// SipHash (the standard library's, resistant to hash flooding) for every
+/// map a template can add names to, or [`FixedHasher`] for a read-only map
+/// (the builtins and their namespaces), which no template can add names to:
+/// flooding needs many inserted names that collide, and looking names up
+/// in a map whose names the host chose cannot do that. A fixed map that
+/// gets a new name goes back to SipHash first ([`Members::insert`]).
+type NameMap = IndexMap<Arc<str>, Slot, NameState>;
+
+/// The hasher of a [`NameMap`]: seeded, or fixed (`None`).
+#[derive(Clone)]
+struct NameState(Option<std::hash::RandomState>);
+
+impl NameState {
+    fn seeded() -> Self {
+        NameState(Some(std::hash::RandomState::new()))
+    }
+
+    fn is_fixed(&self) -> bool {
+        self.0.is_none()
+    }
+}
+
+impl std::hash::BuildHasher for NameState {
+    type Hasher = NameHasher;
+
+    fn build_hasher(&self) -> NameHasher {
+        match &self.0 {
+            Some(state) => NameHasher::Seeded(state.build_hasher()),
+            None => NameHasher::Fixed(FixedHasher(0)),
+        }
+    }
+}
+
+enum NameHasher {
+    Seeded(std::hash::DefaultHasher),
+    Fixed(FixedHasher),
+}
+
+impl std::hash::Hasher for NameHasher {
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        match self {
+            NameHasher::Seeded(h) => h.write(bytes),
+            NameHasher::Fixed(h) => h.write(bytes),
+        }
+    }
+
+    #[inline]
+    fn write_u8(&mut self, byte: u8) {
+        match self {
+            NameHasher::Seeded(h) => h.write_u8(byte),
+            NameHasher::Fixed(h) => h.write_u8(byte),
+        }
+    }
+
+    #[inline]
+    fn finish(&self) -> u64 {
+        match self {
+            NameHasher::Seeded(h) => h.finish(),
+            NameHasher::Fixed(h) => h.finish(),
+        }
+    }
+}
+
+/// A fast multiply-rotate hash of a name, eight bytes at a time. Not
+/// seeded: only for maps no template can add names to (see [`NameMap`]).
+struct FixedHasher(u64);
+
+impl FixedHasher {
+    const K: u64 = 0xf135_7aea_2e62_a9c5;
+
+    #[inline]
+    fn mix(&mut self, word: u64) {
+        self.0 = (self.0 ^ word).wrapping_mul(Self::K).rotate_left(26);
+    }
+}
+
+impl std::hash::Hasher for FixedHasher {
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        let (chunks, rest) = bytes.as_chunks::<8>();
+        for chunk in chunks {
+            self.mix(u64::from_le_bytes(*chunk));
+        }
+        let mut word = [0u8; 8];
+        word[..rest.len()].copy_from_slice(rest);
+        self.mix(u64::from_le_bytes(word) ^ ((bytes.len() as u64) << 56));
+    }
+
+    #[inline]
+    fn write_u8(&mut self, byte: u8) {
+        self.mix(u64::from(byte));
+    }
+
+    #[inline]
+    fn finish(&self) -> u64 {
+        let h = self.0;
+        (h ^ (h >> 29)).wrapping_mul(Self::K) ^ (h >> 32)
+    }
+}
+
+/// The members of an object, in insertion order.
+#[derive(Clone, Debug)]
+enum Members {
+    Small(Vec<(Arc<str>, Slot)>),
+    Large(LargeMembers),
+}
+
+/// The map of a big object, with a 64-bit filter of its names: a name whose
+/// bit is not set is not in the map, found without hashing it. Lookups that
+/// miss are common: a builtin name (`string`) is looked for in every scope
+/// above the builtins. Removing a name leaves its bit (a later miss then
+/// just hashes).
+#[derive(Clone, Debug)]
+struct LargeMembers {
+    map: NameMap,
+    filter: u64,
+}
+
+impl LargeMembers {
+    fn new(map: NameMap) -> Self {
+        let filter = map.keys().fold(0, |f, k| f | name_bit(k));
+        LargeMembers { map, filter }
+    }
+
+    #[inline]
+    fn may_contain(&self, key: &str) -> bool {
+        self.filter & name_bit(key) != 0
+    }
+
+    #[inline]
+    fn get(&self, key: &str) -> Option<&Slot> {
+        if !self.may_contain(key) {
+            return None;
+        }
+        self.map.get(key)
+    }
+
+    #[inline]
+    fn get_mut(&mut self, key: &str) -> Option<&mut Slot> {
+        if !self.may_contain(key) {
+            return None;
+        }
+        self.map.get_mut(key)
+    }
+
+    #[inline]
+    fn get_index_of(&self, key: &str) -> Option<usize> {
+        if !self.may_contain(key) {
+            return None;
+        }
+        self.map.get_index_of(key)
+    }
+
+    fn contains_key(&self, key: &str) -> bool {
+        self.get(key).is_some()
+    }
+
+    fn insert(&mut self, key: Arc<str>, slot: Slot) -> Option<Slot> {
+        self.filter |= name_bit(&key);
+        self.map.insert(key, slot)
+    }
+}
+
+impl std::ops::Deref for LargeMembers {
+    type Target = NameMap;
+
+    fn deref(&self) -> &NameMap {
+        &self.map
+    }
+}
+
+impl std::ops::DerefMut for LargeMembers {
+    /// For reads, order changes and removals only: names added through
+    /// this would miss the filter (use [`LargeMembers::insert`]).
+    fn deref_mut(&mut self) -> &mut NameMap {
+        &mut self.map
+    }
+}
+
+/// The filter bit of a name ([`LargeMembers`]): from its length and its
+/// first and last bytes, so it costs a few instructions.
+#[inline]
+fn name_bit(name: &str) -> u64 {
+    let bytes = name.as_bytes();
+    let (first, last) = (bytes.first().copied().unwrap_or(0), bytes.last().copied().unwrap_or(0));
+    let mix = (bytes.len() as u32).wrapping_mul(0x9e37_79b9)
+        ^ u32::from(first).wrapping_mul(0x85eb_ca6b)
+        ^ u32::from(last).wrapping_mul(0xc2b2_ae35);
+    1 << (mix >> 26)
+}
+
+impl Default for Members {
+    fn default() -> Self {
+        Members::Small(Vec::new())
+    }
+}
+
+impl Members {
+    fn with_capacity(capacity: usize) -> Self {
+        if capacity <= SMALL_OBJECT {
+            Members::Small(Vec::with_capacity(capacity))
+        } else {
+            Members::Large(LargeMembers::new(IndexMap::with_capacity_and_hasher(capacity, NameState::seeded())))
+        }
+    }
+
+    fn len(&self) -> usize {
+        match self {
+            Members::Small(v) => v.len(),
+            Members::Large(m) => m.len(),
+        }
+    }
+
+    fn position(v: &[(Arc<str>, Slot)], key: &str) -> Option<usize> {
+        v.iter().position(|(k, _)| same_name(k, key))
+    }
+
+    fn contains_key(&self, key: &str) -> bool {
+        self.get(key).is_some()
+    }
+
+    fn get(&self, key: &str) -> Option<&Slot> {
+        match self {
+            Members::Small(v) => Self::position(v, key).map(|i| &v[i].1),
+            Members::Large(m) => m.get(key),
+        }
+    }
+
+    fn get_mut(&mut self, key: &str) -> Option<&mut Slot> {
+        match self {
+            Members::Small(v) => Self::position(v, key).map(|i| &mut v[i].1),
+            Members::Large(m) => m.get_mut(key),
+        }
+    }
+
+    fn slot_at_mut(&mut self, index: usize) -> Option<&mut Slot> {
+        match self {
+            Members::Small(v) => v.get_mut(index).map(|(_, s)| s),
+            Members::Large(m) => m.get_index_mut(index).map(|(_, s)| s),
+        }
+    }
+
+    fn get_index(&self, index: usize) -> Option<(&Arc<str>, &Slot)> {
+        match self {
+            Members::Small(v) => v.get(index).map(|(k, s)| (k, s)),
+            Members::Large(m) => m.get_index(index),
+        }
+    }
+
+    /// Inserts or replaces a member; returns the replaced slot. A new
+    /// member goes last.
+    fn insert(&mut self, key: Arc<str>, slot: Slot) -> Option<Slot> {
+        match self {
+            Members::Small(v) => {
+                if let Some(i) = Self::position(v, &key) {
+                    return Some(std::mem::replace(&mut v[i].1, slot));
+                }
+                if v.len() < SMALL_OBJECT {
+                    v.push((key, slot));
+                    return None;
+                }
+                let mut map = IndexMap::with_capacity_and_hasher(SMALL_OBJECT * 2, NameState::seeded());
+                map.extend(v.drain(..));
+                map.insert(key, slot);
+                *self = Members::Large(LargeMembers::new(map));
+                None
+            }
+            Members::Large(m) => {
+                // a new name in a fixed-hash map: back to the seeded hasher first
+                if m.hasher().is_fixed() && !m.contains_key(&key) {
+                    Self::rehash(m, NameState::seeded());
+                }
+                m.insert(key, slot)
+            }
+        }
+    }
+
+    /// Moves a big read-only object to the fixed hasher (see [`NameMap`]).
+    fn freeze(&mut self) {
+        if let Members::Large(m) = self
+            && !m.hasher().is_fixed()
+        {
+            Self::rehash(m, NameState(None));
+        }
+    }
+
+    fn rehash(m: &mut LargeMembers, state: NameState) {
+        let mut rebuilt = IndexMap::with_capacity_and_hasher(m.len() + 1, state);
+        rebuilt.extend(m.drain(..));
+        *m = LargeMembers::new(rebuilt);
+    }
+
+    /// Removes a member, keeping the order of the others.
+    fn shift_remove(&mut self, key: &str) -> Option<Slot> {
+        match self {
+            Members::Small(v) => Self::position(v, key).map(|i| v.remove(i).1),
+            Members::Large(m) => m.shift_remove(key),
+        }
+    }
+
+    fn iter(&self) -> impl Iterator<Item = (&Arc<str>, &Slot)> + '_ {
+        let (small, large) = match self {
+            Members::Small(v) => (Some(v.iter().map(|(k, s)| (k, s))), None),
+            Members::Large(m) => (None, Some(m.iter())),
+        };
+        small.into_iter().flatten().chain(large.into_iter().flatten())
+    }
+
+    fn keys(&self) -> impl Iterator<Item = &Arc<str>> + '_ {
+        self.iter().map(|(k, _)| k)
+    }
+
+    fn values(&self) -> impl Iterator<Item = &Slot> + '_ {
+        self.iter().map(|(_, s)| s)
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct ObjectData {
-    map: IndexMap<Arc<str>, Slot>,
+    map: Members,
     readonly: bool,
     /// Bumped when a member is added or removed (not when a value is
     /// replaced), like a .NET `Dictionary` version.
@@ -611,7 +1141,7 @@ pub(crate) struct ObjectData {
 /// A shared, insertion-ordered map from names to values (the reference
 /// engine's `ScriptObject`).
 #[derive(Clone, Default)]
-pub struct Object(Arc<RwLock<ObjectData>>);
+pub struct Object(Arc<Storage<ObjectData>>);
 
 impl fmt::Debug for Object {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -625,9 +1155,37 @@ impl Object {
         Self::default()
     }
 
+    /// Creates an empty object with room for `capacity` members.
+    pub fn with_capacity(capacity: usize) -> Self {
+        Object(Arc::new(Storage::new(ObjectData {
+            map: Members::with_capacity(capacity),
+            readonly: false,
+            version: 0,
+        })))
+    }
+
+    /// Creates a sealed object (see [`Value::seal`]) from its members, in
+    /// order (a repeated name keeps its first place and its last value):
+    /// read-only for good and read without locks. Collections among the
+    /// values are sealed too. Cheaper than building the object with
+    /// [`Self::insert`] and sealing it.
+    pub fn sealed<K: Into<Arc<str>>, V: Into<Value>>(members: impl IntoIterator<Item = (K, V)>) -> Self {
+        let members = members.into_iter();
+        let mut map = Members::with_capacity(members.size_hint().0);
+        for (name, value) in members {
+            let value = value.into();
+            if value.is_collection() {
+                value.seal();
+            }
+            map.insert(name.into(), Slot { value, readonly: false });
+        }
+        let data = ObjectData { map, readonly: true, version: 0 };
+        Object(Arc::new(Storage::new_sealed(data, ObjectData { readonly: true, ..ObjectData::default() })))
+    }
+
     /// Number of members.
     pub fn len(&self) -> usize {
-        read(&self.0).map.len()
+        self.0.read().map.len()
     }
 
     /// `true` without members.
@@ -637,18 +1195,28 @@ impl Object {
 
     /// Whether a member exists.
     pub fn contains_key(&self, key: &str) -> bool {
-        read(&self.0).map.contains_key(key)
+        self.0.read().map.contains_key(key)
     }
 
     /// Gets a member.
     pub fn get(&self, key: &str) -> Option<Value> {
-        read(&self.0).map.get(key).map(|s| s.value.clone())
+        self.0.read().map.get(key).map(|s| s.value.clone())
+    }
+
+    /// Runs `f` with a borrowed member (`None` when missing), without
+    /// cloning it. The object's lock, if it is not sealed, is held while
+    /// `f` runs: `f` must not call back into the script engine or change
+    /// collections.
+    #[inline]
+    pub fn with_member<R>(&self, key: &str, f: impl FnOnce(Option<&Value>) -> R) -> R {
+        let data = self.0.read();
+        f(data.map.get(key).map(|slot| &slot.value))
     }
 
     /// Whether `key` can be written (the object and the member are not
     /// read-only).
     pub fn can_write(&self, key: &str) -> bool {
-        let data = read(&self.0);
+        let data = self.0.read();
         !data.readonly && data.map.get(key).is_none_or(|s| !s.readonly)
     }
 
@@ -660,11 +1228,22 @@ impl Object {
     /// Sets a member and its read-only flag.
     pub fn set_with(&self, key: impl Into<Arc<str>>, value: Value, readonly: bool) -> Result<(), ReadOnlyError> {
         let key = key.into();
-        let mut data = write(&self.0);
+        self.set_shared(&key, value, readonly)
+    }
+
+    /// Like [`set_with`](Self::set_with), but clones `key` only when the
+    /// member is new.
+    ///
+    /// Names in a compiled template are shared by every thread that renders
+    /// it. Cloning one on each assignment makes all those threads write the
+    /// same reference count, which serializes them. Updating an existing
+    /// member through this method does not touch the count.
+    pub fn set_shared(&self, key: &Arc<str>, value: Value, readonly: bool) -> Result<(), ReadOnlyError> {
+        let mut data = self.0.write();
         if data.readonly {
             return Err(ReadOnlyError);
         }
-        match data.map.get_mut(&key) {
+        match data.map.get_mut(key) {
             Some(slot) if slot.readonly => Err(ReadOnlyError),
             Some(slot) => {
                 slot.value = value;
@@ -672,8 +1251,9 @@ impl Object {
                 Ok(())
             }
             None => {
-                data.map.insert(key, Slot { value, readonly });
+                data.map.insert(Arc::clone(key), Slot { value, readonly });
                 data.version += 1;
+                self.0.touch();
                 Ok(())
             }
         }
@@ -681,78 +1261,195 @@ impl Object {
 
     /// Inserts a member, ignoring read-only flags (host setup).
     pub fn insert(&self, key: impl Into<Arc<str>>, value: impl Into<Value>) {
-        let mut data = write(&self.0);
+        let mut data = self.0.write();
         if data.map.insert(key.into(), Slot { value: value.into(), readonly: false }).is_none() {
             data.version += 1;
+            self.0.touch();
         }
+    }
+
+    /// Inserts several members under one lock, ignoring read-only flags
+    /// (host setup, loop state). A member that exists keeps its key, so
+    /// updating one allocates nothing.
+    pub fn insert_many(&self, entries: impl IntoIterator<Item = (&'static str, Value)>) {
+        let mut data = self.0.write();
+        // members usually come in the order they were added: try the one
+        // after the last found first
+        let mut next = 0;
+        for (key, value) in entries {
+            let at = match &data.map {
+                Members::Small(v) => match v.get(next) {
+                    Some((k, _)) if same_name(k, key) => Some(next),
+                    _ => Members::position(v, key),
+                },
+                Members::Large(m) => m.get_index_of(key),
+            };
+            match at.and_then(|i| data.map.slot_at_mut(i).map(|slot| (i, slot))) {
+                Some((i, slot)) => {
+                    *slot = Slot { value, readonly: false };
+                    next = i + 1;
+                }
+                None => {
+                    data.map.insert(key.into(), Slot { value, readonly: false });
+                    data.version += 1;
+                    self.0.touch();
+                    next = data.map.len();
+                }
+            }
+        }
+    }
+
+    /// Loop-state fast path: overwrites the values of the members at
+    /// positions `first..first + N` (insertion order), ignoring read-only
+    /// flags like [`Self::insert_many`], when the object's
+    /// [`Self::version`] is still `version`, so those positions hold the
+    /// members the caller wrote before. No key is compared. Gives the
+    /// values back, writing nothing, when the version changed (a member
+    /// was added or removed) or the positions do not exist.
+    pub(crate) fn overwrite_at<const N: usize>(
+        &self,
+        version: u64,
+        first: usize,
+        values: [Value; N],
+    ) -> Result<(), [Value; N]> {
+        let mut data = self.0.write();
+        if data.version != version || first + N > data.map.len() {
+            return Err(values);
+        }
+        for (i, value) in values.into_iter().enumerate() {
+            if let Some(slot) = data.map.slot_at_mut(first + i) {
+                *slot = Slot { value, readonly: false };
+            }
+        }
+        Ok(())
     }
 
     /// Removes a member. Returns the removed value.
     pub fn remove(&self, key: &str) -> Result<Option<Value>, ReadOnlyError> {
-        let mut data = write(&self.0);
+        let mut data = self.0.write();
         if data.readonly {
             return Err(ReadOnlyError);
         }
         let removed = data.map.shift_remove(key).map(|s| s.value);
         if removed.is_some() {
             data.version += 1;
+            self.0.touch();
         }
         Ok(removed)
     }
 
     /// Changes the read-only flag of one member (`readonly x`).
     pub fn set_member_readonly(&self, key: &str, readonly: bool) {
-        let mut data = write(&self.0);
+        let mut data = self.0.write();
         if let Some(slot) = data.map.get_mut(key) {
             slot.readonly = readonly;
         } else if readonly {
             data.map.insert(key.into(), Slot { value: Value::Null, readonly });
             data.version += 1;
+            self.0.touch();
         }
     }
 
     /// Whether the whole object is read-only.
     pub fn is_readonly(&self) -> bool {
-        read(&self.0).readonly
+        self.0.read().readonly
     }
 
-    /// Makes the whole object read-only (or writable).
+    /// Makes the whole object read-only (or writable). A sealed object
+    /// stays read-only.
     pub fn set_readonly(&self, readonly: bool) {
-        write(&self.0).readonly = readonly;
+        let mut data = self.0.write();
+        if !self.0.is_sealed() {
+            data.readonly = readonly;
+        }
+    }
+
+    /// Whether the object is sealed (see [`Value::seal`]).
+    pub fn is_sealed(&self) -> bool {
+        self.0.is_sealed()
+    }
+
+    fn seal_one(&self) -> bool {
+        self.0.seal(|d| d.readonly = true)
+    }
+
+    /// Seals this object alone (see [`Value::seal`]): its members stay as
+    /// they are, collections included.
+    pub(crate) fn seal_shallow(&self) {
+        self.seal_one();
+    }
+
+    /// Makes this object read-only and queues its collections on `stack`
+    /// (one step of [`Value::freeze`]). Nothing when it already was.
+    fn freeze_one(&self, stack: &mut Vec<Value>) {
+        if self.0.is_sealed() {
+            return;
+        }
+        let mut data = self.0.write();
+        if data.readonly {
+            return;
+        }
+        data.readonly = true;
+        stack.extend(data.map.values().map(|s| &s.value).filter(|v| v.is_collection()).cloned());
+    }
+
+    /// A number that changes whenever a member is added or removed, read
+    /// without taking the lock.
+    #[inline]
+    pub(crate) fn stamp(&self) -> u64 {
+        self.0.stamp.load(Ordering::Acquire)
+    }
+
+    /// A member of a sealed object, borrowed without a lock: `None` when
+    /// the object is not sealed, `Some(None)` when it has no such member.
+    #[inline]
+    pub fn sealed_get(&self, key: &str) -> Option<Option<&Value>> {
+        self.0.sealed().map(|d| d.map.get(key).map(|slot| &slot.value))
+    }
+
+    /// Looks names up with a faster, unseeded hash, for an object whose
+    /// names the host chose and no template can add to: the builtins and
+    /// their namespaces. Never for host data, whose names may come from
+    /// outside (hash flooding). Adding a name later moves the object back
+    /// to the seeded hash, so this only costs speed if misused.
+    #[doc(hidden)]
+    pub fn seal_trusted_names(&self) {
+        self.0.write().map.freeze();
     }
 
     /// Removes all members, ignoring read-only flags.
     pub fn clear(&self) {
-        let mut data = write(&self.0);
-        data.map = IndexMap::new();
+        let mut data = self.0.write();
+        data.map = Members::default();
         data.version += 1;
+        self.0.touch();
     }
 
     /// Modification counter: changes when a member is added or removed,
     /// not when a member's value is replaced. A `for` loop over the object
     /// fails when it moves, like enumerating a .NET `Dictionary`.
     pub fn version(&self) -> u64 {
-        read(&self.0).version
+        self.0.read().version
     }
 
     /// The member at `index` in insertion order.
     pub fn entry_at(&self, index: usize) -> Option<(Arc<str>, Value)> {
-        read(&self.0).map.get_index(index).map(|(k, s)| (k.clone(), s.value.clone()))
+        self.0.read().map.get_index(index).map(|(k, s)| (k.clone(), s.value.clone()))
     }
 
     /// Member names in order.
     pub fn keys(&self) -> Vec<Arc<str>> {
-        read(&self.0).map.keys().cloned().collect()
+        self.0.read().map.keys().cloned().collect()
     }
 
     /// Member values in order.
     pub fn values(&self) -> Vec<Value> {
-        read(&self.0).map.values().map(|s| s.value.clone()).collect()
+        self.0.read().map.values().map(|s| s.value.clone()).collect()
     }
 
     /// Members in order.
     pub fn entries(&self) -> Vec<(Arc<str>, Value)> {
-        read(&self.0).map.iter().map(|(k, s)| (k.clone(), s.value.clone())).collect()
+        self.0.read().map.iter().map(|(k, s)| (k.clone(), s.value.clone())).collect()
     }
 
     /// Reference identity.
@@ -768,19 +1465,20 @@ impl Object {
     /// A shallow copy (new object, same member references, flags kept per
     /// member, object writable).
     pub fn shallow_clone(&self) -> Object {
-        let data = read(&self.0);
-        Object(Arc::new(RwLock::new(ObjectData { map: data.map.clone(), readonly: false, version: 0 })))
+        let data = self.0.read();
+        Object(Arc::new(Storage::new(ObjectData { map: data.map.clone(), readonly: false, version: 0 })))
     }
 
     /// Replaces the value of an existing member, keeping its read-only flag
     /// (adds a writable member when missing). Ignores object read-only.
     pub fn replace_keeping_flags(&self, key: &str, value: Value) {
-        let mut data = write(&self.0);
+        let mut data = self.0.write();
         match data.map.get_mut(key) {
             Some(slot) => slot.value = value,
             None => {
                 data.map.insert(key.into(), Slot { value, readonly: false });
                 data.version += 1;
+                self.0.touch();
             }
         }
     }
@@ -791,8 +1489,8 @@ impl Object {
         if self.ptr_eq(other) {
             return;
         }
-        let slots: Vec<(Arc<str>, Slot)> = read(&other.0).map.iter().map(|(k, s)| (k.clone(), s.clone())).collect();
-        let mut data = write(&self.0);
+        let slots: Vec<(Arc<str>, Slot)> = other.0.read().map.iter().map(|(k, s)| (k.clone(), s.clone())).collect();
+        let mut data = self.0.write();
         for (k, slot) in slots {
             // Members that are read-only here are kept (reference behavior);
             // the read-only flag of imported members is copied.
@@ -801,6 +1499,7 @@ impl Object {
             }
             if data.map.insert(k, slot).is_none() {
                 data.version += 1;
+                self.0.touch();
             }
         }
     }
@@ -810,9 +1509,10 @@ impl Object {
     }
 
     pub(crate) fn force_clear(&self) {
-        let mut data = write(&self.0);
-        data.map = IndexMap::new();
+        let mut data = self.0.write();
+        data.map = Members::default();
         data.version += 1;
+        self.0.touch();
     }
 }
 
@@ -830,8 +1530,8 @@ impl<K: Into<Arc<str>>, V: Into<Value>> FromIterator<(K, V)> for Object {
 /// reference cycles once the render is over.
 #[derive(Clone)]
 pub(crate) enum WeakCollection {
-    Array(std::sync::Weak<RwLock<ArrayData>>),
-    Object(std::sync::Weak<RwLock<ObjectData>>),
+    Array(std::sync::Weak<Storage<ArrayData>>),
+    Object(std::sync::Weak<Storage<ObjectData>>),
 }
 
 impl WeakCollection {
@@ -839,6 +1539,14 @@ impl WeakCollection {
         match self {
             WeakCollection::Array(w) => w.upgrade().map(|a| Value::Array(Array(a))),
             WeakCollection::Object(w) => w.upgrade().map(|o| Value::Object(Object(o))),
+        }
+    }
+
+    /// Whether the collection still exists.
+    pub(crate) fn is_alive(&self) -> bool {
+        match self {
+            WeakCollection::Array(w) => w.strong_count() > 0,
+            WeakCollection::Object(w) => w.strong_count() > 0,
         }
     }
 }
@@ -974,6 +1682,145 @@ impl Range {
                 format!("{start}{}{end}", if *inclusive { ".." } else { "..<" })
             }
             RangeRepr::Big(b) => format!("{}, {} values{}", b.first, b.count, if b.descending { ", down" } else { "" }),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn names(o: &Object) -> Vec<String> {
+        o.keys().iter().map(|k| k.to_string()).collect()
+    }
+
+    #[test]
+    fn small_and_large_objects_keep_order_and_versions() {
+        let o = Object::new();
+        for i in 0..SMALL_OBJECT {
+            o.insert(format!("k{i}"), i);
+        }
+        assert_eq!(o.version(), SMALL_OBJECT as u64);
+        // replacing a value keeps the order and the version
+        o.insert("k0", "zero");
+        assert_eq!(o.version(), SMALL_OBJECT as u64);
+        assert_eq!(o.get("k0").and_then(|v| v.as_str().map(str::to_owned)).as_deref(), Some("zero"));
+        // one more member moves to the map, in the same order
+        let before = names(&o);
+        o.insert("extra", true);
+        let mut expected = before;
+        expected.push("extra".into());
+        assert_eq!(names(&o), expected);
+        assert_eq!(o.len(), SMALL_OBJECT + 1);
+        assert!(o.contains_key("k3") && !o.contains_key("missing"));
+        assert_eq!(o.entry_at(SMALL_OBJECT).map(|(k, _)| k.to_string()).as_deref(), Some("extra"));
+        // removal keeps the others in order, in both forms
+        assert!(o.remove("k1").is_ok_and(|v| v.is_some()));
+        assert_eq!(names(&o)[1], "k2");
+        let small = Object::from_iter([("a", 1), ("b", 2), ("c", 3)]);
+        assert!(small.remove("b").is_ok_and(|v| v.is_some()));
+        assert_eq!(names(&small), ["a", "c"]);
+        assert!(small.remove("b").is_ok_and(|v| v.is_none()));
+    }
+
+    fn is_fixed(o: &Object) -> bool {
+        matches!(&o.0.read().map, Members::Large(m) if m.hasher().is_fixed())
+    }
+
+    #[test]
+    fn trusted_names_use_the_fixed_hash_until_a_name_is_added() {
+        let o = Object::from_iter((0..40).map(|i| (format!("name{i}"), i)));
+        assert!(!is_fixed(&o));
+        o.seal_trusted_names();
+        assert!(is_fixed(&o));
+        // same members, same order, same lookups
+        assert_eq!(o.len(), 40);
+        assert_eq!(o.entry_at(7).map(|(k, _)| k.to_string()).as_deref(), Some("name7"));
+        assert!((0..40).all(|i| o.contains_key(&format!("name{i}"))));
+        assert!(!o.contains_key("name40") && o.get("missing").is_none());
+        // replacing a value keeps the fixed hash; a new name moves back to the seeded one
+        o.insert("name3", "three");
+        assert!(is_fixed(&o));
+        o.insert("added", true);
+        assert!(!is_fixed(&o));
+        assert_eq!(o.len(), 41);
+        assert_eq!(o.entry_at(40).map(|(k, _)| k.to_string()).as_deref(), Some("added"));
+        assert_eq!(o.get("name3").and_then(|v| v.as_str().map(str::to_owned)).as_deref(), Some("three"));
+        // read-only alone never picks the fixed hash (host data may have outside names)
+        let data = Object::from_iter((0..40).map(|i| (format!("k{i}"), i)));
+        data.set_readonly(true);
+        assert!(!is_fixed(&data));
+    }
+
+    #[test]
+    fn the_fixed_hash_spreads_names() {
+        use std::hash::{BuildHasher, Hasher};
+        let state = NameState(None);
+        let hashes: std::collections::HashSet<u64> = (0..10_000)
+            .map(|i| {
+                let mut h = state.build_hasher();
+                h.write(format!("member_{i}").as_bytes());
+                h.write_u8(0xff);
+                h.finish()
+            })
+            .collect();
+        assert_eq!(hashes.len(), 10_000);
+        // names that differ only in length (zero padding) still differ
+        let one = |b: &[u8]| {
+            let mut h = state.build_hasher();
+            h.write(b);
+            h.finish()
+        };
+        assert_ne!(one(b"ab"), one(b"ab\0"));
+    }
+
+    #[test]
+    fn read_only_members_hold_in_both_forms() {
+        for size in [2, SMALL_OBJECT * 2] {
+            let o = Object::with_capacity(size);
+            for i in 0..size {
+                o.insert(format!("k{i}"), i);
+            }
+            o.set_member_readonly("k1", true);
+            assert!(o.set("k1", Value::from(9)).is_err());
+            assert!(!o.can_write("k1") && o.can_write("k0"));
+            let copy = o.shallow_clone();
+            assert!(copy.set("k1", Value::from(9)).is_err());
+            assert_eq!(copy.len(), size);
+        }
+    }
+}
+
+#[cfg(test)]
+mod set_shared_tests {
+    use super::*;
+
+    #[test]
+    fn set_shared_clones_the_key_only_on_insert() {
+        let key: Arc<str> = Arc::from("x");
+        let object = Object::new();
+        object.set_shared(&key, Value::from(1), false).unwrap();
+        assert_eq!(Arc::strong_count(&key), 2);
+        for i in 2..10 {
+            object.set_shared(&key, Value::from(i), false).unwrap();
+        }
+        assert_eq!(Arc::strong_count(&key), 2, "updates must not touch the shared count");
+        assert!(matches!(object.get("x"), Some(Value::Int(9))));
+        object.set_readonly(true);
+        assert!(object.set_shared(&key, Value::Null, false).is_err());
+    }
+
+    /// Host models are frozen on every render entry point and their names
+    /// can come from outside, so freezing must keep the seeded hash
+    /// (ADR 0020).
+    #[test]
+    fn freezing_host_data_keeps_the_seeded_hash() {
+        let inner = Object::from_iter((0..40).map(|i| (format!("k{i}"), i)));
+        let outer = Object::from_iter((0..40).map(|i| (format!("o{i}"), i)));
+        outer.insert("inner", Value::Object(inner.clone()));
+        Value::Object(outer.clone()).freeze();
+        for object in [&outer, &inner] {
+            assert!(matches!(&object.0.read().map, Members::Large(m) if !m.hasher().is_fixed()));
         }
     }
 }

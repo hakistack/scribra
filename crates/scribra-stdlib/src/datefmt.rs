@@ -60,14 +60,11 @@ pub(crate) fn format(date: DateTime, format: &str, culture: &'static Culture) ->
     let d = date;
     let mut out = String::new();
     let mut i = 0;
-    let count = |chars: &[char], i: usize| -> usize {
-        let c = chars[i];
-        chars[i..].iter().take_while(|&&x| x == c).count()
-    };
+    let mut runs = crate::util::Runs::default();
     let ticks_fraction = i64::from(d.nanosecond() % 1_000_000_000) / 100;
     while i < chars.len() {
         let c = chars[i];
-        let n = count(&chars, i);
+        let n = runs.len_at(&chars, i);
         match c {
             'd' => {
                 match n {
@@ -353,7 +350,8 @@ pub(crate) fn parse(text: &str, culture: &Culture, today: DateTime) -> Option<Da
                         minutes = *mm;
                         i += 2;
                     }
-                    offset = Some(sign * (hours * 60 + minutes));
+                    // checked: an offset made of huge digit runs is not a date
+                    offset = Some(hours.checked_mul(60)?.checked_add(minutes)?.checked_mul(sign)?);
                 } else if next_colon || prev_colon {
                     time.push(*v);
                     if prev_colon
@@ -479,10 +477,11 @@ pub(crate) fn parse_exact(text: &str, format: &str, culture: &Culture) -> Option
         }
         input[start..*pos].iter().collect()
     };
+    let mut runs = crate::util::Runs::default();
     let mut i = 0;
     while i < fmt.len() {
         let c = fmt[i];
-        let n = fmt[i..].iter().take_while(|&&x| x == c).count();
+        let n = runs.len_at(&fmt, i);
         match c {
             'd' => {
                 if n <= 2 {

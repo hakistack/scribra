@@ -41,8 +41,8 @@ use std::sync::{Arc, OnceLock};
 pub use scribra_runtime::loader::IncludeRequest;
 pub use scribra_runtime::{
     Args, Array, CancellationToken, Capabilities, Context, DateTime, Environment, ErrorKind, FromValue, Function,
-    IntoFunction, IntoResult, Limits, MemoryLoader, Object, Options, Output, ParamInfo, ParamKind, Range, RuntimeError,
-    Signature, TemplateLoader, TimeSpan, Value, VarParams,
+    IncludeCache, IntoFunction, IntoResult, Limits, MemoryLoader, Object, Options, Output, ParamInfo, ParamKind, Range,
+    RuntimeError, Signature, TemplateLoader, TimeSpan, Value, VarParams,
 };
 pub use scribra_syntax::{
     self as syntax, Diagnostic, Diagnostics, Language, ParserOptions, ScriptMode, SourceFile, Span,
@@ -94,7 +94,12 @@ pub struct EngineBuilder {
     env: Environment,
     globals: Option<Object>,
     parser: ParserOptions,
+    include_cache: usize,
 }
+
+/// Default number of compiled included templates an engine keeps
+/// ([`EngineBuilder::include_cache`]).
+pub const DEFAULT_INCLUDE_CACHE: usize = 256;
 
 impl fmt::Debug for EngineBuilder {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -130,6 +135,18 @@ impl EngineBuilder {
     /// Sets the loader used by `include`.
     pub fn loader(mut self, loader: impl TemplateLoader + 'static) -> Self {
         self.env.loader = Some(Arc::new(loader));
+        self
+    }
+
+    /// How many compiled included templates the engine keeps across renders
+    /// (default [`DEFAULT_INCLUDE_CACHE`]; `0` turns the cache off).
+    ///
+    /// The cache is used only when the loader declares that its content
+    /// never changes ([`TemplateLoader::is_immutable`]), as
+    /// [`MemoryLoader`] does. Otherwise every render loads and parses the
+    /// templates it includes, as before.
+    pub fn include_cache(mut self, capacity: usize) -> Self {
+        self.include_cache = capacity;
         self
     }
 
@@ -201,12 +218,29 @@ impl EngineBuilder {
 
     /// Builds the engine.
     pub fn build(self) -> Engine {
+        // the builtins' names are fixed: faster lookups (see Object::seal_trusted_names)
+        self.env.builtins.seal_trusted_names();
+        for value in self.env.builtins.values() {
+            if let Value::Object(namespace) = value {
+                namespace.seal_trusted_names();
+            }
+        }
         if let Some(globals) = &self.globals {
             for key in globals.keys() {
                 globals.set_member_readonly(&key, true);
             }
+            // the globals and their values are fixed from now on: read them
+            // without locks (and every render remembers the names it finds
+            // there, see the runtime's scope cache)
+            Value::Object(globals.clone()).seal();
         }
-        Engine { env: Arc::new(self.env), globals: self.globals, parser: self.parser }
+        // after `seal_trusted_names`, which rehashes the maps
+        Value::Object(self.env.builtins.clone()).seal();
+        let mut env = self.env;
+        if self.include_cache > 0 && env.loader.as_ref().is_some_and(|loader| loader.is_immutable()) {
+            env.include_cache = Some(Arc::new(IncludeCache::new(self.include_cache)));
+        }
+        Engine { env: Arc::new(env), globals: self.globals, parser: self.parser }
     }
 }
 
@@ -214,6 +248,15 @@ impl Engine {
     /// An engine with the standard library and default options.
     pub fn new() -> Self {
         Self::builder().build()
+    }
+
+    /// Drops the compiled included templates the engine keeps (see
+    /// [`EngineBuilder::include_cache`]), shared by every clone of this
+    /// engine. The next renders load and parse their includes again.
+    pub fn clear_include_cache(&self) {
+        if let Some(cache) = &self.env.include_cache {
+            cache.clear();
+        }
     }
 
     /// A builder starting from the defaults.
@@ -228,7 +271,7 @@ impl Engine {
             env.builtins.insert("include", Value::Function(scribra_runtime::include_function()));
             env
         };
-        EngineBuilder { env, globals: None, parser: ParserOptions::default() }
+        EngineBuilder { env, globals: None, parser: ParserOptions::default(), include_cache: DEFAULT_INCLUDE_CACHE }
     }
 
     /// The environment shared by renders.
@@ -257,6 +300,7 @@ impl Engine {
         let page = self.parse(name, source, ScriptMode::Template)?;
         Ok(Template {
             engine: self.clone(),
+            size_hint: size_hint(&page),
             page,
             #[cfg(feature = "html")]
             html_nodes: Arc::from([]),
@@ -298,7 +342,8 @@ impl Engine {
         if result.has_errors() {
             return Err(RuntimeError::parse(file, result.diagnostics));
         }
-        Ok(Template { engine: self.clone(), page: Arc::new(result.page), html_nodes: Arc::from(result.nodes) })
+        let page = Arc::new(result.page);
+        Ok(Template { engine: self.clone(), size_hint: size_hint(&page), page, html_nodes: Arc::from(result.nodes) })
     }
 
     /// Compiles a script (code without `{{ }}` delimiters).
@@ -358,10 +403,27 @@ fn default_engine() -> &'static Engine {
     ENGINE.get_or_init(Engine::new)
 }
 
+/// Initial capacity of a rendered `String`: the length of the template's
+/// top-level text (output usually contains it), at most 64 KiB so a large
+/// template whose text is mostly skipped never reserves much.
+fn size_hint(page: &scribra_syntax::ast::Page) -> usize {
+    const MAX: usize = 64 * 1024;
+    page.body
+        .stmts
+        .iter()
+        .filter_map(|stmt| match &stmt.kind {
+            scribra_syntax::ast::StmtKind::Raw { text, .. } => Some(text.len() as usize),
+            _ => None,
+        })
+        .fold(0usize, usize::saturating_add)
+        .min(MAX)
+}
+
 /// A compiled template. `Send + Sync`; render it concurrently.
 #[derive(Clone, Debug)]
 pub struct Template {
     engine: Engine,
+    size_hint: usize,
     page: Arc<scribra_syntax::ast::Page>,
     #[cfg(feature = "html")]
     html_nodes: Arc<[HtmlNode]>,
@@ -408,15 +470,45 @@ impl Template {
 
     /// Renders with a model value (an object or `null`).
     pub fn render_value(&self, model: &Value) -> Result<String> {
-        let mut out = String::new();
+        let mut out = String::with_capacity(self.size_hint);
         self.render_to_output(model, &mut out, None)?;
         Ok(out)
     }
 
-    /// Renders into an [`io::Write`]. On error, text already written stays
-    /// written (streaming); use [`Self::render_value`] for all-or-nothing.
+    /// Renders with a model value, appending to `out`: reusing one buffer
+    /// across renders saves its allocation and growth each time. On error,
+    /// `out` is restored to its previous content.
+    ///
+    /// ```
+    /// use scribra::{Template, context};
+    ///
+    /// # #[cfg(feature = "serde")] {
+    /// let template = Template::parse("Hello {{ name }}!")?;
+    /// let mut out = String::new();
+    /// for name in ["Ada", "Grace"] {
+    ///     out.clear();
+    ///     template.render_into(&context! { name: name }, &mut out)?;
+    /// }
+    /// assert_eq!(out, "Hello Grace!");
+    /// # }
+    /// # Ok::<(), scribra::Error>(())
+    /// ```
+    pub fn render_into(&self, model: &Value, out: &mut String) -> Result<()> {
+        let start = out.len();
+        out.reserve(self.size_hint);
+        let result = self.render_to_output(model, out, None);
+        if result.is_err() {
+            out.truncate(start);
+        }
+        result
+    }
+
+    /// Renders into an [`io::Write`], through an 8 KiB buffer so the many
+    /// small chunks of a render become few writes. On error, text already
+    /// written stays written (streaming), and the buffer is flushed; use
+    /// [`Self::render_value`] for all-or-nothing.
     pub fn render_to_writer<W: io::Write>(&self, model: &Value, writer: W) -> Result<()> {
-        let mut output = scribra_runtime::IoOutput(writer);
+        let mut output = scribra_runtime::IoOutput(io::BufWriter::with_capacity(8 * 1024, writer));
         self.render_to_output(model, &mut output, None)
     }
 

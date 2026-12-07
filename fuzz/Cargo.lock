@@ -544,7 +544,6 @@ version = "0.1.0"
 dependencies = [
  "base64",
  "hmac",
- "indexmap",
  "md-5",
  "num-bigint",
  "num-traits",

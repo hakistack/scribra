@@ -212,6 +212,11 @@ impl Args {
         self.values
     }
 
+    /// The vectors behind the arguments, for reuse by the next call.
+    pub(crate) fn into_buffers(self) -> (Vec<Value>, Vec<Span>) {
+        (self.values, self.spans)
+    }
+
     /// Extra named arguments (only for [`VarParams::Direct`] functions).
     pub fn named(&self) -> Option<&Object> {
         self.named.as_ref()

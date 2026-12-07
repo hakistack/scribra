@@ -1,0 +1,62 @@
+workload                           compile_allocs  compile_bytes allocs/render   bytes/render first_allocs   peak_bytes
+basic/static_text                             8           2484           20           6136           20         8572
+basic/single_variable                        11            972           39           6737           44        11175
+basic/multiple_variables                     31           7644           42           6995           47        14713
+basic/nested_member                         176          21708           41           7616           46        25144
+basic/number_format                          24           2076         1866          43168         1871        12128
+basic/number_output                          22           2636          530          19223          535        12240
+expression/int_arith_1k                      40           2300           39           5844           39         7408
+expression/float_arith_1k                    30           2153           42           5873           42         7312
+expression/bool_logic_1k                     61           3248           39           5844           39         8288
+expression/conditional_1k                    29           1980           47          13828           47        11024
+expression/string_compare_1k                 33           2430           45           6484           51        54288
+expression/string_concat_500                 35           2368         1043         266454         1043         9068
+expression/interpolation_1k                  34           2373         7050         173014         7050        35872
+expression/constant_1k                       32           1902           47          13828           47        10912
+expression/nested_calls_1k                   38           2226           47           6320           47         8040
+control/for_10k_sum                          32           2075           39           5844           39         7216
+control/for_10k_output                       23           1690           51         136708           51        72192
+control/while_10k                            30           1843           39           5844           39         7080
+control/nested_loops_100x100                 36           2060         1544         146612         1544        23240
+control/member_access_10k                    49           3476           47           7252           47         9784
+control/script_function_1k                   43           3130         7050         950756         7050       169632
+control/host_function_1k                     36           2378           42           6164           42         7840
+control/builtin_1k                           33           2249         3042          64164         3042         7810
+control/pipe_chain_1k                        39           2273         3046          67420         3046         8293
+control/recursive_fib_15                     44           2873        13848        1839804        13848       180984
+data/sort_ints_1k                            20           1148           38          93196           44        85616
+data/sort_doubles_1k                         20           1148           42          93242           48        85616
+data/sort_strings_1k                         27           1636         1054         147061         1060        86232
+data/sort_by_member_1k                       29           1836           54         166630           60        86437
+data/filter_1k                               31           2002         5054         582684         5060       203680
+data/map_join_1k                             29           1828         1062         162138         1068        85777
+data/uniq_1k                                 20           1148           40          31824           46        53360
+data/contains_1k                             44           2906          148          10004          154        54728
+data/string_ops_1k                           38           2886         9061         177596         9067        54760
+data/regex_replace_1k                        31           1868         2878          98867         3022        54072
+data/html_escape_1k                          21           1868         1287          60923         1293        53760
+data/print_array_1k                           9            500         1039          71848         1045        52760
+data/to_json_1k                              20           1156         5154         604516         5160       212112
+real/typical_page_10                        103          12304          359          15687          375        17716
+real/typical_page_100                       103          12304         2972          86541         2988        28244
+real/html_page_100                          300          38844         3353          97941         3353        28208
+real/email                                  193          21484          288          12054          301        22232
+real/json_output_1k                          56           7412         7054         433406         8057       146128
+real/report_1k                              116           9907        46057        1208138        47060       176149
+real/report_10k                             116           9907       459862       11929825       469865      1601733
+real/codegen                                100          11724         1223         113648         1426        39612
+real/include_heavy                           53           6652          166          13993          382        26504
+
+stream           output_bytes        peak_sink      peak_string
+1000                      940            22102             7220
+10000                    9400            22102            17748
+100000                  94000            22102           101972
+1000000                940000            22102          1545812
+10000000              9400000            22102         12326484
+100000000            94000000            22102         98571860
+
+concurrent                          threads     peak_bytes
+real/typical_page_100                     1          19516
+real/typical_page_100                     2          38044
+real/typical_page_100                     4          74964
+real/typical_page_100                     8         148534

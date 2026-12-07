@@ -160,6 +160,15 @@ pub(crate) fn from_utf16(units: &[u16]) -> String {
 /// Iterates an enumerable argument (array, range, string characters,
 /// object members as `{key, value}`), counting each item against the loop
 /// budget like the reference builtins.
+/// Counts `len` items against the loop budget, as [`enumerate`] does, for
+/// builtins that read an array in place instead of copying it.
+pub(crate) fn count_items(ctx: &mut Context<'_>, span: Span, len: usize) -> Result<()> {
+    ctx.enter_loop_scope();
+    let result = ctx.step_loop_internal(span, len as u64);
+    ctx.exit_loop_scope();
+    result
+}
+
 pub(crate) fn enumerate(ctx: &mut Context<'_>, span: Span, value: &Value) -> Result<Vec<Value>> {
     let items: Vec<Value> = match value {
         Value::Array(a) => a.to_vec(),
@@ -235,6 +244,34 @@ fn is_i32(v: i64) -> bool {
     i32::try_from(v).is_ok()
 }
 
+/// A key under which [`dotnet_equals`] values hash: values equal under
+/// it have equal keys, values with different keys are never equal. `None`
+/// for kinds compared by reference or by structure.
+#[derive(PartialEq, Eq, Hash)]
+pub(crate) enum EqKey<'a> {
+    Null,
+    Bool(bool),
+    Int(i64),
+    Double(u64),
+    String(&'a str),
+}
+
+impl<'a> EqKey<'a> {
+    pub(crate) fn of(value: &'a Value) -> Option<Self> {
+        Some(match value {
+            Value::Null => EqKey::Null,
+            Value::Bool(b) => EqKey::Bool(*b),
+            // an i64 decides its own width (`is_i32`), so equal ints share it
+            Value::Int(i) => EqKey::Int(*i),
+            // `0.0 == -0.0`, and every NaN equals every NaN here
+            Value::Double(d) if d.is_nan() => EqKey::Double(f64::NAN.to_bits()),
+            Value::Double(d) => EqKey::Double(if *d == 0.0 { 0 } else { d.to_bits() }),
+            Value::String(s) => EqKey::String(s),
+            _ => return None,
+        })
+    }
+}
+
 /// Whether a value is a number (`MathFunctions.IsNumber`).
 pub(crate) fn is_number(value: &Value) -> bool {
     matches!(value, Value::Int(_) | Value::BigInt(_) | Value::Double(_) | Value::Float(_) | Value::Decimal(_))
@@ -243,8 +280,12 @@ pub(crate) fn is_number(value: &Value) -> bool {
 /// Culture-aware string comparison of the invariant culture, approximated:
 /// case-insensitive first, then lowercase before uppercase, then ordinal.
 pub(crate) fn culture_compare(a: &str, b: &str) -> Ordering {
-    let fold = |s: &str| -> Vec<char> { s.chars().flat_map(char::to_lowercase).collect() };
-    let ordering = fold(a).cmp(&fold(b));
+    // folded lexicographic order, compared lazily (no folded copies)
+    let ordering = if a.is_ascii() && b.is_ascii() {
+        a.bytes().map(|c| c.to_ascii_lowercase()).cmp(b.bytes().map(|c| c.to_ascii_lowercase()))
+    } else {
+        a.chars().flat_map(char::to_lowercase).cmp(b.chars().flat_map(char::to_lowercase))
+    };
     if ordering != Ordering::Equal {
         return ordering;
     }
@@ -330,6 +371,16 @@ pub(crate) fn sort_compare(a: &Value, b: &Value) -> std::result::Result<Ordering
         (_, Value::Null) => return Ok(Ordering::Greater),
         _ => {}
     }
+    // same-type numbers compare directly: exact for integers, and for two
+    // finite doubles the order of the values is the order of their exact
+    // rational expansions
+    match (a, b) {
+        (Value::Int(x), Value::Int(y)) => return Ok(x.cmp(y)),
+        (Value::Double(x), Value::Double(y)) if x.is_finite() && y.is_finite() => {
+            return Ok(x.partial_cmp(y).unwrap_or(Ordering::Equal));
+        }
+        _ => {}
+    }
     if is_number(a) && is_number(b) {
         let (oa, ob) = (float_order(a), float_order(b));
         if oa != 0 || ob != 0 {
@@ -349,6 +400,34 @@ pub(crate) fn sort_compare(a: &Value, b: &Value) -> std::result::Result<Ordering
         (Value::TimeSpan(x), Value::TimeSpan(y)) => x.ticks.cmp(&y.ticks),
         _ => return Err("Failed to compare two elements in the array.".to_string()),
     })
+}
+
+/// Whether [`sort_compare`] succeeds on every pair of `keys`, so sorting
+/// them never meets a failing comparison.
+///
+/// Comparisons succeed between `null` and anything, between any two
+/// numbers, and between two values of the same comparable kind (strings,
+/// booleans, dates, time spans). A sort compares every pair of neighbors of
+/// its result, and the non-null keys are neighbors of each other (`null`
+/// sorts first), so the reference engine's sort fails exactly when two
+/// non-null keys are of different kinds or of a kind that does not compare.
+pub(crate) fn sortable(keys: &[Value]) -> bool {
+    let class = |v: &Value| match v {
+        v if is_number(v) => 1u8,
+        Value::String(_) => 2,
+        Value::Bool(_) => 3,
+        Value::DateTime(_) => 4,
+        Value::TimeSpan(_) => 5,
+        _ => 0,
+    };
+    let mut non_null = keys.iter().filter(|v| !v.is_null());
+    let Some(first) = non_null.next() else { return true };
+    let first_class = class(first);
+    let mut rest = non_null.peekable();
+    if rest.peek().is_none() {
+        return true;
+    }
+    first_class != 0 && rest.all(|v| class(v) == first_class)
 }
 
 /// The .NET type name of a value (for messages).
@@ -372,4 +451,25 @@ pub(crate) fn dotnet_type_name(value: &Value) -> &'static str {
 /// (`The parameter `x` is not a function`).
 pub(crate) fn display(ctx: &mut Context<'_>, value: &Value) -> Result<String> {
     Ok(scribra_runtime::ops::display_for_error(ctx, value))
+}
+
+/// Lengths of runs of one repeated character in a format pattern. A run's
+/// end is remembered, so asking at every position of a long run (patterns
+/// that consume one character at a time) stays linear.
+#[derive(Debug, Default)]
+pub(crate) struct Runs {
+    start: usize,
+    end: usize,
+}
+
+impl Runs {
+    /// The number of characters equal to `chars[i]` from `i` on.
+    pub(crate) fn len_at(&mut self, chars: &[char], i: usize) -> usize {
+        if !(self.start <= i && i < self.end && chars[self.start] == chars[i]) {
+            let c = chars[i];
+            self.start = i;
+            self.end = i + chars[i..].iter().take_while(|&&x| x == c).count();
+        }
+        self.end - i
+    }
 }

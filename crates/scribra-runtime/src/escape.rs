@@ -4,26 +4,42 @@
 //! so HTML-mode output is byte-identical to text-mode templates that call
 //! `html.escape` explicitly.
 
+use std::borrow::Cow;
+use std::fmt::Write as _;
+
 /// Replacement for a URL whose scheme is not allowed.
 pub const BLOCKED_URL: &str = "about:invalid#sb-blocked";
 
 /// .NET `WebUtility.HtmlEncode`: `<`, `>`, `"`, `'` and `&`, plus numeric
 /// references for U+00A0..U+00FF and characters outside the BMP.
-pub fn html_encode(text: &str) -> String {
-    let mut out = String::with_capacity(text.len() + 8);
-    for c in text.chars() {
+///
+/// Text with nothing to encode is returned borrowed: most interpolated
+/// values (names, numbers, plain words) are, so the common case neither
+/// allocates nor copies.
+pub fn html_encode(text: &str) -> Cow<'_, str> {
+    // bytes that may start something to encode: the five ASCII characters,
+    // the lead bytes of U+0080..U+00FF (0xC2, 0xC3) and of characters
+    // outside the BMP (0xF0..)
+    let first = text.bytes().position(|b| matches!(b, b'<' | b'>' | b'"' | b'\'' | b'&' | 0xC2 | 0xC3 | 0xF0..));
+    let Some(first) = first else {
+        return Cow::Borrowed(text);
+    };
+    let mut out = String::with_capacity(text.len() + 16);
+    out.push_str(&text[..first]);
+    for c in text[first..].chars() {
         match c {
             '<' => out.push_str("&lt;"),
             '>' => out.push_str("&gt;"),
             '"' => out.push_str("&quot;"),
             '\'' => out.push_str("&#39;"),
             '&' => out.push_str("&amp;"),
-            c if ('\u{a0}'..='\u{ff}').contains(&c) => out.push_str(&format!("&#{};", c as u32)),
-            c if (c as u32) > 0xFFFF => out.push_str(&format!("&#{};", c as u32)),
+            c if ('\u{a0}'..='\u{ff}').contains(&c) || (c as u32) > 0xFFFF => {
+                let _ = write!(out, "&#{};", c as u32);
+            }
             c => out.push(c),
         }
     }
-    out
+    Cow::Owned(out)
 }
 
 /// Whether a URL may be emitted: relative URLs always, absolute URLs only

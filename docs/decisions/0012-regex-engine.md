@@ -43,9 +43,11 @@ substitutions (`$1`, `${name}`, `$$`, `$&`, `` $` ``, `$'`, `$+`, `$_`), and
 - **Budgets.** `matches` counts each match against `loop_limit`
   (`step_loop_internal`). `replace` and `escape` check output length against
   `limit_to_string`.
-- **Cache.** Compiled patterns are cached process-wide, keyed by
-  `(pattern, options)`, behind a `Mutex`. The cache is cleared when it
-  reaches 256 entries.
+- **Cache.** Compiled patterns are cached per thread, keyed by
+  `(pattern, options)`. Each thread's cache is cleared when it reaches 256
+  entries. (Amended 2026-12-06: the cache was process-wide behind a
+  `Mutex`, which serialized concurrent renders; see ADR 0020 and
+  performance-strategy section 2.3.)
 
 ## Consequences
 
@@ -64,8 +66,9 @@ Negative:
 - Syntax that both engines accept can still differ at the edges, for
   example Unicode class definitions and `\w` / `\b` semantics. Such cases
   are not exhaustively verified.
-- The global cache uses one `Mutex`, which can contend under heavy
-  concurrent use of many distinct patterns.
+- Each thread compiles and keeps its own copy of a pattern, so memory for
+  compiled patterns grows with the number of rendering threads (up to 256
+  patterns per thread, each bounded by the 10 MiB compile size limit).
 - The `Invalid pattern` message text after the pattern comes from the
   `regex` crate, not from .NET.
 

@@ -290,17 +290,27 @@ impl<'a> Reader<'a> {
                     )));
                 }
                 _ => {
-                    let rest = std::str::from_utf8(&self.text[self.pos..]).unwrap_or("");
-                    let ch = rest.chars().next().unwrap_or('\u{fffd}');
-                    out.push(ch);
-                    self.pos += ch.len_utf8().max(1);
+                    // copy the run up to the next quote, escape or control
+                    // character at once: those are ASCII, so the run ends on
+                    // a character boundary of the (UTF-8) source
+                    let run = self.text[self.pos..]
+                        .iter()
+                        .position(|&b| b == b'"' || b == b'\\' || b < 0x20)
+                        .map_or(self.text.len(), |n| self.pos + n);
+                    out.push_str(std::str::from_utf8(&self.text[self.pos..run]).unwrap_or("\u{fffd}"));
+                    self.pos = run;
                 }
             }
         }
     }
 
     fn hex4(&mut self) -> std::result::Result<u32, String> {
-        let digits = self.text.get(self.pos..self.pos + 4).and_then(|d| std::str::from_utf8(d).ok());
+        // four hex digits exactly (`from_str_radix` alone would accept a sign)
+        let digits = self
+            .text
+            .get(self.pos..self.pos + 4)
+            .filter(|d| d.iter().all(u8::is_ascii_hexdigit))
+            .and_then(|d| std::str::from_utf8(d).ok());
         match digits.and_then(|d| u32::from_str_radix(d, 16).ok()) {
             Some(v) => {
                 self.pos += 4;

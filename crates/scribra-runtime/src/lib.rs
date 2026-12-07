@@ -27,7 +27,7 @@ pub mod value;
 pub use context::{Clock, Context, DateFormatter, Environment, Flow};
 pub use error::{ErrorKind, Result, RuntimeError};
 pub use function::{Args, FromValue, Function, IntoFunction, IntoResult, ParamInfo, ParamKind, Signature, VarParams};
-pub use include::{include_function, include_join_function};
+pub use include::{IncludeCache, include_function, include_join_function};
 pub use interp::{builtin_member_names, datetime_member, timespan_member};
 pub use limits::{CancellationToken, Capabilities, Limits, Options};
 pub use loader::{IncludeRequest, MemoryLoader, TemplateLoader};

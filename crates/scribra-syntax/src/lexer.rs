@@ -15,6 +15,7 @@
 //! lexer never panics: malformed input produces [`TokenKind::Invalid`] tokens
 //! and [`LexError`]s.
 
+use std::cell::Cell;
 use std::collections::VecDeque;
 
 use crate::token::{Token, TokenKind};
@@ -72,6 +73,12 @@ const STRIP_FULL: char = '-';
 const STRIP_RESTRICTED: char = '~';
 const RAW_ESCAPE: char = '%';
 
+/// ASCII bytes that `char::is_whitespace` accepts (tab, LF, VT, FF, CR, space).
+#[inline]
+fn is_ascii_space(b: u8) -> bool {
+    matches!(b, b'\t' | b'\n' | 0x0B | 0x0C | b'\r' | b' ')
+}
+
 /// Streaming lexer over a source text.
 #[derive(Debug)]
 pub struct Lexer<'a> {
@@ -88,6 +95,10 @@ pub struct Lexer<'a> {
     pending: VecDeque<Token>,
     eof_emitted: bool,
     errors: Vec<LexError>,
+    /// The last run of `%` measured by [`Self::is_code_exit`] (its start
+    /// and exclusive end), so a run is scanned once however often the exit
+    /// test runs at the same position.
+    escape_run: Cell<(usize, usize)>,
 }
 
 impl<'a> Lexer<'a> {
@@ -108,6 +119,7 @@ impl<'a> Lexer<'a> {
             pending: VecDeque::new(),
             eof_emitted: false,
             errors: Vec::new(),
+            escape_run: Cell::new((usize::MAX, 0)),
         }
     }
 
@@ -239,20 +251,19 @@ impl<'a> Lexer<'a> {
         if self.c != '{' {
             return None;
         }
-        let mut i = 1;
-        let mut nc = self.peek(i);
-        while nc == RAW_ESCAPE {
+        // The markers are ASCII, so bytes compare like characters: a UTF-8
+        // continuation byte never equals an ASCII byte. Scanning bytes keeps
+        // a long run of `%` linear (`peek(i)` would make it quadratic).
+        let bytes = self.text.as_bytes();
+        let mut i = self.pos + 1;
+        while bytes.get(i) == Some(&(RAW_ESCAPE as u8)) {
             i += 1;
-            nc = self.peek(i);
         }
-        if nc == '{' {
-            let space = self.peek(i + 1);
-            let mode = if space == STRIP_FULL {
-                Some(TokenKind::WhitespaceFull)
-            } else if space == STRIP_RESTRICTED {
-                Some(TokenKind::Whitespace)
-            } else {
-                None
+        if bytes.get(i) == Some(&b'{') {
+            let mode = match bytes.get(i + 1).copied().map(char::from) {
+                Some(STRIP_FULL) => Some(TokenKind::WhitespaceFull),
+                Some(STRIP_RESTRICTED) => Some(TokenKind::Whitespace),
+                _ => None,
             };
             return Some(mode);
         }
@@ -284,20 +295,34 @@ impl<'a> Lexer<'a> {
         if self.open_brace_count > 0 {
             return false;
         }
-        let mut start = 0;
+        let mut start = self.pos;
         if self.c == STRIP_FULL || self.c == STRIP_RESTRICTED {
-            start = 1;
+            start += 1;
         }
-        if self.peek(start) != '}' || !self.opening_string_chars.is_empty() {
+        // ASCII markers: compare bytes (see `is_code_enter_or_escape`).
+        let bytes = self.text.as_bytes();
+        if bytes.get(start) != Some(&b'}') || !self.opening_string_chars.is_empty() {
             return false;
         }
-        start += 1;
-        for i in 0..self.escape_raw_char_count as usize {
-            if self.peek(i + start) != RAW_ESCAPE {
-                return false;
-            }
+        let run_start = start + 1;
+        let count = self.escape_raw_char_count as usize;
+        if count == 0 {
+            return bytes.get(run_start) == Some(&b'}');
         }
-        self.peek(self.escape_raw_char_count as usize + start) == '}'
+        if bytes.get(run_start) != Some(&(RAW_ESCAPE as u8)) {
+            return false;
+        }
+        // Exactly `count` `%`, then `}`: the run must end at `run_start + count`.
+        let (cached_start, cached_end) = self.escape_run.get();
+        let run_end = if cached_start == run_start {
+            cached_end
+        } else {
+            let end =
+                bytes[run_start..].iter().position(|&b| b != RAW_ESCAPE as u8).map_or(bytes.len(), |n| run_start + n);
+            self.escape_run.set((run_start, end));
+            end
+        };
+        run_end == run_start + count && bytes.get(run_end) == Some(&b'}')
     }
 
     fn read_code_exit_or_escape(&mut self) -> Option<Token> {
@@ -359,6 +384,25 @@ impl<'a> Lexer<'a> {
                     is_empty_raw = end.is_none();
                     next_enter_or_exit = true;
                     break;
+                }
+                // Fast path: a run of ASCII text that is neither `{` nor
+                // whitespace is plain text whatever it contains, so it is
+                // skipped at once instead of character by character. It ends
+                // any trailing whitespace run, like the loop below would.
+                let bytes = self.text.as_bytes();
+                let run_end = bytes[self.pos..]
+                    .iter()
+                    .position(|&b| b == b'{' || b >= 0x80 || is_ascii_space(b))
+                    .map_or(bytes.len(), |n| self.pos + n);
+                if run_end > self.pos {
+                    last_space_full = None;
+                    before_space_full = None;
+                    last_space_restricted = None;
+                    before_space_restricted = None;
+                    self.pos = run_end;
+                    self.c = self.text[run_end..].chars().next().unwrap_or('\0');
+                    end = Some(run_end);
+                    continue;
                 }
             } else if self.block == BlockType::Escape && self.is_code_exit() {
                 is_empty_raw = end.is_none();

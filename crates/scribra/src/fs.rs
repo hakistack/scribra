@@ -21,6 +21,7 @@ pub struct FileSystemLoader {
     roots: Vec<PathBuf>,
     extensions: Vec<String>,
     max_file_size: u64,
+    immutable: bool,
 }
 
 impl fmt::Debug for FileSystemLoader {
@@ -29,6 +30,7 @@ impl fmt::Debug for FileSystemLoader {
             .field("roots", &self.roots)
             .field("extensions", &self.extensions)
             .field("max_file_size", &self.max_file_size)
+            .field("immutable", &self.immutable)
             .finish()
     }
 }
@@ -36,7 +38,12 @@ impl fmt::Debug for FileSystemLoader {
 impl FileSystemLoader {
     /// A loader for `root` (canonicalized now; it must exist).
     pub fn new(root: impl AsRef<Path>) -> std::io::Result<Self> {
-        Ok(Self { roots: vec![root.as_ref().canonicalize()?], extensions: Vec::new(), max_file_size: 16 * 1024 * 1024 })
+        Ok(Self {
+            roots: vec![root.as_ref().canonicalize()?],
+            extensions: Vec::new(),
+            max_file_size: 16 * 1024 * 1024,
+            immutable: false,
+        })
     }
 
     /// Adds another root, searched after the previous ones.
@@ -55,6 +62,19 @@ impl FileSystemLoader {
     /// Maximum size in bytes of a template file (default 16 MiB).
     pub fn max_file_size(mut self, bytes: u64) -> Self {
         self.max_file_size = bytes;
+        self
+    }
+
+    /// Declares that the template files will not change while the engine
+    /// runs (default `false`). The engine then keeps each included
+    /// template compiled and reuses it across renders instead of reading
+    /// and parsing the file every time (see
+    /// [`EngineBuilder::include_cache`](crate::EngineBuilder::include_cache)).
+    /// Names are still resolved against the filesystem on every include.
+    /// After changing a file, call
+    /// [`Engine::clear_include_cache`](crate::Engine::clear_include_cache).
+    pub fn immutable(mut self, immutable: bool) -> Self {
+        self.immutable = immutable;
         self
     }
 
@@ -124,5 +144,9 @@ impl TemplateLoader for FileSystemLoader {
             ));
         }
         std::fs::read_to_string(path).map(Some).map_err(|e| format!("Unable to read `{}`: {e}", path.display()))
+    }
+
+    fn is_immutable(&self) -> bool {
+        self.immutable
     }
 }

@@ -16,28 +16,51 @@ use crate::util::{
 
 use ParamKind::{Any, Int, OptionalString as Str};
 
+/// The invariant upper case of one character, or the character itself when
+/// the mapping is not one character (`ß` -> `SS`): .NET maps per UTF-16
+/// unit and never changes the length.
+fn upper_char(c: char) -> char {
+    if c.is_ascii() {
+        return c.to_ascii_uppercase();
+    }
+    let mut it = c.to_uppercase();
+    match (it.next(), it.next()) {
+        (Some(u), None) => u,
+        _ => c,
+    }
+}
+
+/// The invariant lower case of one character (see [`upper_char`]).
+fn lower_char(c: char) -> char {
+    if c.is_ascii() {
+        return c.to_ascii_lowercase();
+    }
+    let mut it = c.to_lowercase();
+    match (it.next(), it.next()) {
+        (Some(l), None) => l,
+        _ => c,
+    }
+}
+
+/// `value` itself when `result` is all of its text (nothing changed, no
+/// copy), otherwise a new string.
+fn same_or(value: &Value, text: &str, result: &str) -> Value {
+    if result.len() == text.len() { value.clone() } else { Value::from(result) }
+}
+
 fn upper(text: &str) -> String {
-    text.chars()
-        .map(|c| {
-            let mut it = c.to_uppercase();
-            match (it.next(), it.next()) {
-                (Some(u), None) => u,
-                _ => c,
-            }
-        })
-        .collect()
+    // ASCII maps byte to byte: no Unicode tables, one allocation
+    if text.is_ascii() {
+        return text.to_ascii_uppercase();
+    }
+    text.chars().map(upper_char).collect()
 }
 
 fn lower(text: &str) -> String {
-    text.chars()
-        .map(|c| {
-            let mut it = c.to_lowercase();
-            match (it.next(), it.next()) {
-                (Some(l), None) => l,
-                _ => c,
-            }
-        })
-        .collect()
+    if text.is_ascii() {
+        return text.to_ascii_lowercase();
+    }
+    text.chars().map(lower_char).collect()
 }
 
 /// `string.escape` of the reference engine.
@@ -331,8 +354,13 @@ pub(crate) fn namespace() -> scribra_runtime::Object {
         let text = str_or_empty(args.get(0));
         let mut chars = text.chars();
         Ok(Value::from(match chars.next() {
-            Some(first) if !first.is_uppercase() => format!("{}{}", upper(&first.to_string()), chars.as_str()),
-            _ => text.to_string(),
+            Some(first) if !first.is_uppercase() => {
+                let mut out = String::with_capacity(text.len());
+                out.push(upper_char(first));
+                out.push_str(chars.as_str());
+                out
+            }
+            _ => return Ok(if args.get(0).is_null() { Value::from("") } else { args.get(0).clone() }),
         }))
     });
     ns.add("capitalizewords", &[req("text", Str)], |_, args| {
@@ -344,7 +372,7 @@ pub(crate) fn namespace() -> scribra_runtime::Object {
                 previous_space = true;
                 out.push(c);
             } else if previous_space && c.is_alphabetic() {
-                out.push_str(&upper(&c.to_string()));
+                out.push(upper_char(c));
                 previous_space = false;
             } else {
                 out.push(c);
@@ -361,7 +389,12 @@ pub(crate) fn namespace() -> scribra_runtime::Object {
         Ok(Value::Bool(str_or_empty(args.get(0)).chars().all(char::is_whitespace)))
     });
     ns.add("downcase", &[req("text", Str)], |_, args| {
-        Ok(opt_str(args.get(0)).map_or(Value::Null, |t| Value::from(lower(t))))
+        Ok(match opt_str(args.get(0)) {
+            // Unchanged text keeps its allocation.
+            Some(t) if !t.chars().any(|c| lower_char(c) != c) => args.get(0).clone(),
+            Some(t) => Value::from(lower(t)),
+            None => Value::Null,
+        })
     });
     ns.add("ends_with", &[req("text", Str), req("value", Str)], |_, args| {
         let (t, v) = (str_or_empty(args.get(0)), str_or_empty(args.get(1)));
@@ -382,7 +415,7 @@ pub(crate) fn namespace() -> scribra_runtime::Object {
         for c in text.chars() {
             if c.is_alphanumeric() {
                 last = c;
-                out.push_str(&lower(&c.to_string()));
+                out.push(lower_char(c));
             } else if last != '-' {
                 out.push('-');
                 last = '-';
@@ -399,7 +432,7 @@ pub(crate) fn namespace() -> scribra_runtime::Object {
         Ok(Value::from(format!("\"{}\"", escape(text))))
     });
     ns.add("lstrip", &[req("text", Str)], |_, args| {
-        Ok(opt_str(args.get(0)).map_or(Value::Null, |t| Value::from(t.trim_start())))
+        Ok(opt_str(args.get(0)).map_or(Value::Null, |t| same_or(args.get(0), t, t.trim_start())))
     });
     ns.add("pluralize", &[req("number", Int), req_nn("singular", Str), req_nn("plural", Str)], |_, args| {
         let chosen = if int_arg(args.get(0)) == 1 { args.get(1) } else { args.get(2) };
@@ -469,7 +502,7 @@ pub(crate) fn namespace() -> scribra_runtime::Object {
         },
     );
     ns.add("rstrip", &[req("text", Str)], |_, args| {
-        Ok(opt_str(args.get(0)).map_or(Value::Null, |t| Value::from(t.trim_end())))
+        Ok(opt_str(args.get(0)).map_or(Value::Null, |t| same_or(args.get(0), t, t.trim_end())))
     });
     ns.add("size", &[req("text", Str)], |_, args| Ok(Value::from(utf16_len(str_or_empty(args.get(0))) as i64)));
     ns.add("slice", &[req("text", Str), req("start", Int), opt("length", Any, Value::Null)], |ctx, args| {
@@ -500,7 +533,7 @@ pub(crate) fn namespace() -> scribra_runtime::Object {
         Ok(Value::Bool(!t.is_empty() && !v.is_empty() && t.starts_with(v)))
     });
     ns.add("strip", &[req("text", Str)], |_, args| {
-        Ok(opt_str(args.get(0)).map_or(Value::Null, |t| Value::from(t.trim())))
+        Ok(opt_str(args.get(0)).map_or(Value::Null, |t| same_or(args.get(0), t, t.trim())))
     });
     ns.add("strip_newlines", &[req("text", Str)], |_, args| {
         Ok(Value::from(str_or_empty(args.get(0)).replace(['\r', '\n'], "")))
@@ -561,7 +594,11 @@ pub(crate) fn namespace() -> scribra_runtime::Object {
         Ok(Value::from(out))
     });
     ns.add("upcase", &[req("text", Str)], |_, args| {
-        Ok(opt_str(args.get(0)).map_or(Value::Null, |t| Value::from(upper(t))))
+        Ok(match opt_str(args.get(0)) {
+            Some(t) if !t.chars().any(|c| upper_char(c) != c) => args.get(0).clone(),
+            Some(t) => Value::from(upper(t)),
+            None => Value::Null,
+        })
     });
     ns.add("md5", &[req("text", Str)], |_, args| Ok(Value::from(hash::<Md5>(str_or_empty(args.get(0))))));
     ns.add("sha1", &[req("text", Str)], |_, args| Ok(Value::from(hash::<Sha1>(str_or_empty(args.get(0))))));

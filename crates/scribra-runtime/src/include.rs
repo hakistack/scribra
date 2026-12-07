@@ -1,6 +1,8 @@
 //! `include` and `include_join`.
 
-use std::sync::Arc;
+use std::collections::{HashMap, VecDeque};
+use std::fmt;
+use std::sync::{Arc, RwLock};
 
 use scribra_syntax::ast::{Variable, VariableScope};
 use scribra_syntax::{SourceFile, Span, parse};
@@ -10,6 +12,84 @@ use crate::error::{ErrorKind, Result, RuntimeError};
 use crate::function::{Args, Function, ParamInfo, ParamKind, Signature, VarParams};
 use crate::loader::IncludeRequest;
 use crate::value::{Object, Value};
+
+/// Compiled included templates shared by every render of one engine.
+///
+/// Used only with a loader whose content never changes
+/// ([`TemplateLoader::is_immutable`](crate::TemplateLoader::is_immutable)):
+/// the first render that includes a path loads and parses it, and later
+/// renders, on any thread, reuse the parsed page. The cache holds at most
+/// `capacity` pages and drops the oldest entry when it is full. Parsing
+/// happens outside the lock: two renders that miss at the same time both
+/// parse, and the first insert wins.
+pub struct IncludeCache {
+    capacity: usize,
+    entries: RwLock<Entries>,
+}
+
+#[derive(Default)]
+struct Entries {
+    pages: HashMap<String, Arc<scribra_syntax::ast::Page>>,
+    order: VecDeque<String>,
+}
+
+impl fmt::Debug for IncludeCache {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("IncludeCache").field("capacity", &self.capacity).field("len", &self.len()).finish()
+    }
+}
+
+impl IncludeCache {
+    /// A cache keeping at most `capacity` compiled templates.
+    pub fn new(capacity: usize) -> Self {
+        Self { capacity, entries: RwLock::new(Entries::default()) }
+    }
+
+    /// The maximum number of compiled templates kept.
+    pub fn capacity(&self) -> usize {
+        self.capacity
+    }
+
+    /// The number of compiled templates currently kept.
+    pub fn len(&self) -> usize {
+        self.entries.read().map_or(0, |e| e.pages.len())
+    }
+
+    /// Whether the cache holds no template.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Drops every compiled template.
+    pub fn clear(&self) {
+        if let Ok(mut entries) = self.entries.write() {
+            entries.pages.clear();
+            entries.order.clear();
+        }
+    }
+
+    fn get(&self, path: &str) -> Option<Arc<scribra_syntax::ast::Page>> {
+        // a poisoned lock only means another render panicked: skip the cache
+        self.entries.read().ok()?.pages.get(path).cloned()
+    }
+
+    fn insert(&self, path: &str, page: Arc<scribra_syntax::ast::Page>) -> Arc<scribra_syntax::ast::Page> {
+        if self.capacity == 0 {
+            return page;
+        }
+        let Ok(mut entries) = self.entries.write() else { return page };
+        if let Some(existing) = entries.pages.get(path) {
+            return existing.clone();
+        }
+        while entries.pages.len() >= self.capacity {
+            let Some(oldest) = entries.order.pop_front() else { break };
+            entries.pages.remove(&oldest);
+        }
+        entries.pages.insert(path.to_string(), page.clone());
+        entries.order.push_back(path.to_string());
+        page
+    }
+}
 
 /// The `include` builtin: renders another template and returns its output.
 pub fn include_function() -> Function {
@@ -133,6 +213,9 @@ fn load(ctx: &mut Context<'_>, path: &str, span: Span) -> Result<Arc<scribra_syn
     if let Some(page) = ctx.template_cache.get(path) {
         return Ok(page.clone());
     }
+    if let Some(page) = ctx.environment().include_cache.as_ref().and_then(|cache| cache.get(path)) {
+        return Ok(page);
+    }
     let Some(loader) = ctx.environment().loader.clone() else {
         return Err(RuntimeError::new(span, "No TemplateLoader registered in TemplateContext.TemplateLoader"));
     };
@@ -158,6 +241,9 @@ fn load(ctx: &mut Context<'_>, path: &str, span: Span) -> Result<Arc<scribra_syn
         ));
     }
     let page = Arc::new(parsed.page);
+    if let Some(cache) = &ctx.environment().include_cache {
+        return Ok(cache.insert(path, page));
+    }
     ctx.template_cache.insert(path.to_string(), page.clone());
     Ok(page)
 }

@@ -8,6 +8,7 @@ members = [
     "crates/scribra",
     "crates/scribra-cli",
     "tests",
+    "benchmarks",
 ]
 default-members = [
     "crates/scribra-syntax",

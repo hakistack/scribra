@@ -112,6 +112,22 @@ Other bounds that are always on:
   computation can overflow.
 - **String multiplication** is checked against `limit_to_string` before
   allocation.
+- **Growing an array by index** (`a[i] = x` past the end, with the relaxed
+  indexer) is checked against `max_collection_size`. The memory is
+  reserved fallibly first, so a request the allocator refuses fails with a
+  runtime error instead of aborting the process. With the default limits
+  (`max_collection_size: None`), a template can still ask for an array of
+  up to `i32::MAX` elements (about 50 GB). The operating system may grant
+  that much virtual memory, so set `max_collection_size`
+  (`Limits::strict()` does) for untrusted templates.
+- **Linear-time paths**: these run in time linear in their input:
+  - lexing;
+  - converting values to strings;
+  - `object.to_json`, `regex.replace`, `date.to_string`;
+  - JSON parsing, number padding and date patterns.
+
+  `tests/tests/security.rs` has a timing-bounded test for each (see
+  `docs/performance/audit.md`).
 - **Parser nesting**: `ParserOptions::expression_depth_limit` (250) with an
   absolute cap of `HARD_DEPTH_LIMIT` (1024).
 - **Cancellation**: `CancellationToken` (shared `AtomicBool`) passed to
@@ -137,6 +153,11 @@ overflow the host thread's stack, whatever its size
   `Context::max_native_depth` (`DEFAULT_MAX_NATIVE_DEPTH` = 10 000 nested
   evaluation frames), which reports `Exceeding recursive depth limit, near to
   stack overflow` even when `recursion_limit` is `0`.
+- **Check interval:** the interpreter checks the remaining stack on one
+  evaluation frame in 4 (ADR 0020). The frames in between fit in the
+  red zone: measured frames are at most about 3 KiB per level in release
+  builds and 17 KiB in debug builds. The depth counters still run on every
+  frame.
 - **wasm targets:** the stack cannot grow, so the parser and interpreter use
   an address-based budget measured from the entry point:
   `parser::STACK_BUDGET` (1 MiB) for parsing and `Context::stack_budget`
@@ -167,7 +188,9 @@ linear-time matching: there is no backtracking, so patterns such as
 10 MiB size limit (`size_limit` and `dfa_size_limit`) and a nesting limit of
 250. Constructs the crate does not support (backreferences, lookaround,
 atomic groups) fail with an `Invalid pattern` error; this is a documented
-divergence from .NET regular expressions.
+divergence from .NET regular expressions. Compiled patterns are cached per
+thread (at most 256 per thread), so the cache's memory grows with the
+number of rendering threads.
 
 ### 2.7 Cycles
 
@@ -189,6 +212,29 @@ default `true`, ADR 0008).
   diagnostics. Runtime failures are `RuntimeError` values.
 - Fuzz targets for the lexer, parser and evaluation entry points live in
   `fuzz/` (outside the workspace; they need nightly Rust and `cargo-fuzz`).
+
+### 2.9 Hash flooding
+
+An attacker who controls many keys of a hash map can pick keys that
+collide, so that every insert or lookup walks a long chain. Templates add
+names to objects (`o[key] = v`, `object.from_json`), and host models can
+carry names from outside. So every map of member names uses the standard
+library's seeded SipHash, with one exception (ADR 0020):
+
+- The builtins object and its namespaces use `FixedHasher`, a fast hash
+  without a seed. Only `EngineBuilder::build` selects it, through
+  `Object::seal_trusted_names`, and only on those objects. Their names are
+  fixed by Scribra, and builtins only come from the standard library.
+- Flooding needs colliding names in the map. A template can only look up
+  names in these maps, and a lookup of any name costs at most the longest
+  chain that the fixed names already form.
+- If a name is ever added to a fixed map (for example, assigning a new
+  member to a per-render copy of the `date` namespace), the map moves back
+  to SipHash before the insert.
+- Freezing never selects the fixed hash: frozen host models and engine
+  globals keep SipHash. Tests in `crates/scribra-runtime/src/value.rs`
+  check both rules (`trusted_names_use_the_fixed_hash_until_a_name_is_added`
+  and `freezing_host_data_keeps_the_seeded_hash`).
 
 ## 3. Evidence
 

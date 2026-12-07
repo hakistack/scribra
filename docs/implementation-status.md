@@ -72,6 +72,12 @@ autonomously during implementation:
 | Event handlers are `on` + a known event; SVG animation values refused; numeric references skip leading zeros | ADR 0019 (review fixes) |
 | HTML mode does not apply `auto_indent` to multi-line values | ADR 0019 |
 | `scribra check` output and JSON layout (version 1); `clap` for the CLI only | ADR 0019, Addendum A4 |
+| No cache-line padding (no false sharing found); `Object::set_shared` avoids shared `Arc` count writes; per-thread regex cache | performance-strategy §2.3, ADR 0020 |
+| Small objects as vectors, `insert_many`, reused argument vectors, ASCII case mapping, fixed hash for builtin names only, stack check every 4 frames | ADR 0020, performance-strategy §2.4, security model §2.9 |
+| Engine-level cache of compiled includes, only for loaders that declare immutable content | ADR 0021 |
+| Tree-walking interpreter kept; bytecode VM deferred until dispatch shows in profiles | ADR 0022 |
+| Sealed collections read without locks (`to_value`, `Object::sealed`, `Array::sealed`, engine globals, builtins); render-owned loop variables with lazy loop state; `date` overlay; per-render scope cache for builtin and global names | ADR 0023 |
+| P0 robustness fixes and P1 hot-path work from the 2026-12 audit (no new runtime dependency) | [docs/performance/](performance/audit.md) |
 
 ## Verification (2026-12-06, macOS arm64, Rust 1.100)
 
@@ -79,16 +85,18 @@ autonomously during implementation:
 |---|---|
 | `cargo fmt --all -- --check` | pass |
 | `cargo clippy --workspace --all-targets --all-features -- -D warnings` | pass |
-| `cargo test --workspace --all-features` | pass. The compatibility (17 categories and namespaces), differential (20,916 cases), security (36, 7 of them in HTML mode), integration (14), HTML mode (18 integration, 15 unit with property tests), CLI (4), runtime unit and property tests (27), and doc tests all succeed. |
+| `cargo test --workspace --all-features` | pass. The compatibility (17 categories and namespaces), differential (20,921 cases, 20,727 matching, 194 listed divergences), security (47, 7 of them in HTML mode), integration (21), HTML mode (18 integration, 15 unit with property tests), CLI (4), runtime unit and property tests (34), and doc tests all succeed. |
 | `cargo test -p scribra --no-default-features` | pass |
 | `cargo doc --workspace --all-features --no-deps` | pass |
 | `cargo check -p scribra --features html --target wasm32-unknown-unknown` | pass |
 | `cargo deny check` | pass (advisories, bans, licenses, sources) |
 | `cargo bench -p scribra --bench render` | runs; baseline in [performance-strategy.md](performance-strategy.md) |
+| `cargo bench -p scribra-benchmarks --bench workloads`, `latency`, `alloc` (2026-12-06) | results in [performance/optimization-results.md](performance/optimization-results.md); raw data in `benchmarks/results/2026-12-06-390cab5/` |
+| `cargo machete`, `cargo audit`, `cargo deny check` (2026-12-06) | no unused dependencies; no vulnerabilities; deny passes (one duplicate warning from the benchmark-only `dhat`) |
 | `PROPTEST_CASES=10000 cargo test -p scribra-runtime` | pass |
 | Examples (`basic`, `serde`, `engine`, `expression`, `script`, `host_function`) | run successfully |
 | Differential suite against the live oracle | pass |
-| Fuzzing (each target 45 s, nightly, libFuzzer; `html_compile` 60 s, about 800,000 runs) | no crashes |
+| Fuzzing (each target 60 s, nightly, libFuzzer, 2026-12-06 after the performance work) | no crashes ([details](performance/rust-quality-audit.md#fuzzing)) |
 | MSRV (1.88) build | not re-run for HTML mode and the CLI: no 1.88 toolchain on this machine. CI runs it |
 
 The CI workflows (`.github/workflows/ci.yml`, `compat.yml`) automate these
@@ -102,18 +110,18 @@ pushed.
   - Liquid frontend;
   - the .NET AST-visualizer output;
   - async rendering;
-  - template and include caching (included templates are re-parsed on every
-    render);
-  - bytecode VM, CLI, LSP and WASM bindings.
+  - include caching for loaders that do not declare immutable content
+    (their includes are re-parsed on every render; ADR 0021);
+  - bytecode VM (ADR 0022), LSP and WASM bindings.
 - **Partial:**
   - Cultures: only a small table plus fallback.
   - Regex: .NET-only constructs are rejected.
 - **No oracle coverage yet:** `StrictVariables` mode and non-invariant
   cultures. Integration tests cover them, but no differential case does.
-- **Performance:** criterion benchmarks and a first profile exist, but no
-  optimization has been done and nothing has been compared with Scriban,
-  so no performance claim is made (see
-  [performance-strategy.md](performance-strategy.md)).
+- **Performance:** measured and optimized against Scribra's own baseline
+  ([docs/performance/](performance/optimization-results.md)). Nothing has
+  been compared with Scriban or with other engines yet, so no comparative
+  claim is made.
 - **Memory:** there is no hard cap on total process memory. Limits bound
   individual strings, collections, output and recursion
   ([security-model.md](security-model.md)).
@@ -160,10 +168,8 @@ HTML mode, phase 2 (ADR 0019): `<sb-component>` components, typed models
 from `.types.ts` files checked by `scribra check` (Addendum A5), and the
 `check --consistent-prefix` warning.
 
-Engine performance: optimizations that the profile supports, each checked against the
-differential suite and the baseline:
-1. a checked `i64` fast path in `ops`;
-2. reusing the loop-state keys;
-3. resolving variables to slots at compile time.
-
-Then benchmarks against Scriban and the include cache (see the roadmap).
+Engine performance: see
+[remaining-opportunities.md](performance/remaining-opportunities.md).
+The first items are lock-free reads of frozen collections (concurrency),
+borrowed member paths, and benchmarks against Scriban and other Rust
+engines.

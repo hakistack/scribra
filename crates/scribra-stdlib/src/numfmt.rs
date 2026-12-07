@@ -21,6 +21,10 @@ pub(crate) enum Num {
     Double(f64),
     Float(f32),
     Decimal(Decimal),
+    /// A finite `f64` times `10^shift` (`shift > 0`), exactly: what a
+    /// percent or per-mille scaling gives when the product overflows `f64`
+    /// (.NET scales its decimal digits, so `1e308` with `%` stays finite).
+    Scaled(f64, i32),
 }
 
 impl Num {
@@ -36,7 +40,7 @@ impl Num {
     }
 
     fn is_float(&self) -> bool {
-        matches!(self, Num::Double(_) | Num::Float(_))
+        matches!(self, Num::Double(_) | Num::Float(_) | Num::Scaled(..))
     }
 
     fn as_f64(&self) -> f64 {
@@ -45,6 +49,7 @@ impl Num {
             Num::Float(f) => f64::from(*f),
             Num::Int(i, _) => i.to_string().parse().unwrap_or(0.0),
             Num::Decimal(d) => d.to_string().parse().unwrap_or(0.0),
+            Num::Scaled(d, shift) => d * 10f64.powi(*shift),
         }
     }
 
@@ -54,6 +59,7 @@ impl Num {
             Num::Double(d) => d.is_sign_negative() && !d.is_nan(),
             Num::Float(f) => f.is_sign_negative() && !f.is_nan(),
             Num::Decimal(d) => d.is_sign_negative() && !d.is_zero(),
+            Num::Scaled(d, _) => d.is_sign_negative(),
         }
     }
 
@@ -77,15 +83,25 @@ impl Num {
         if shift == 0 {
             return self.clone();
         }
+        // a float product that overflows keeps its exact digits instead
+        let float = |base: f64| {
+            let product = base * 10f64.powi(shift);
+            if shift > 0 && base.is_finite() && !product.is_finite() {
+                Num::Scaled(base, shift)
+            } else {
+                Num::Double(product)
+            }
+        };
         match self {
             Num::Int(i, w) if shift > 0 => Num::Int(i * BigInt::from(10).pow(shift as u32), *w),
             Num::Decimal(d) => {
                 let factor = Decimal::from(10i64.pow(shift.unsigned_abs().min(18)));
                 let scaled = if shift > 0 { d.checked_mul(factor) } else { d.checked_div(factor) };
-                scaled.map_or_else(|| Num::Double(self.as_f64() * 10f64.powi(shift)), Num::Decimal)
+                scaled.map_or_else(|| float(self.as_f64()), Num::Decimal)
             }
-            Num::Float(f) => Num::Double(f64::from(*f) * 10f64.powi(shift)),
-            _ => Num::Double(self.as_f64() * 10f64.powi(shift)),
+            Num::Float(f) => float(f64::from(*f)),
+            Num::Scaled(d, s) if shift > 0 => Num::Scaled(*d, s.saturating_add(shift)),
+            _ => float(self.as_f64()),
         }
     }
 
@@ -96,6 +112,14 @@ impl Num {
             Num::Int(i, _) => (i.magnitude().to_string(), "0".repeat(decimals)),
             Num::Double(d) => split_fixed(&format!("{:.*}", decimals, d.abs())),
             Num::Float(f) => split_fixed(&format!("{:.*}", decimals, f.abs())),
+            Num::Scaled(d, shift) => {
+                // round at `decimals + shift` digits, then move the point right
+                let shift = shift.unsigned_abs() as usize;
+                let (int, frac) = split_fixed(&format!("{:.*}", decimals + shift, d.abs()));
+                let (moved, rest) = frac.split_at(shift.min(frac.len()));
+                let int = format!("{}{moved}", int.trim_start_matches('0'));
+                (if int.is_empty() { "0".to_string() } else { int }, rest.to_string())
+            }
             Num::Decimal(d) => {
                 let rounded =
                     d.abs().round_dp_with_strategy(decimals.min(28) as u32, RoundingStrategy::MidpointAwayFromZero);
@@ -116,12 +140,27 @@ impl Num {
         match self {
             Num::Double(d) => split_sci(&format!("{:.*e}", significant - 1, d.abs())),
             Num::Float(f) => split_sci(&format!("{:.*e}", significant - 1, f.abs())),
+            Num::Scaled(d, shift) => {
+                let (digits, exponent) = split_sci(&format!("{:.*e}", significant - 1, d.abs()));
+                if digits.bytes().all(|b| b == b'0') { (digits, 0) } else { (digits, exponent + shift) }
+            }
             Num::Int(i, _) => round_digits(&i.magnitude().to_string(), 0, significant),
             Num::Decimal(d) => {
                 let mantissa = d.mantissa().unsigned_abs().to_string();
                 round_digits(&mantissa, d.scale() as i32, significant)
             }
         }
+    }
+}
+
+/// Left-pads an ASCII digit string with zeros to `width` characters, in one
+/// allocation (inserting one zero at a time would be quadratic).
+fn pad_zeros(digits: &mut String, width: usize) {
+    if digits.len() < width {
+        let mut padded = String::with_capacity(width);
+        padded.extend(std::iter::repeat_n('0', width - digits.len()));
+        padded.push_str(digits);
+        *digits = padded;
     }
 }
 
@@ -145,6 +184,47 @@ fn split_sci(text: &str) -> (String, i32) {
         return (digits, 0);
     }
     (digits, exponent)
+}
+
+/// The value `d.ddd × 10^exponent` (from [`Num::scientific`]) rounded half
+/// away from zero to `decimals` fraction digits: (integer digits, fraction
+/// digits), like [`Num::fixed`].
+fn fixed_from_digits(digits: &str, exponent: i32, decimals: usize) -> (String, String) {
+    let bytes = digits.as_bytes();
+    // digits before the decimal point; zero or negative below 1
+    let mut point = i64::from(exponent) + 1;
+    let keep = point + decimals as i64;
+    // the kept digits are bytes[..kept]; rounding up adds one at index
+    // `bump` (trailing nines become zeros), or prepends a 1 when every kept
+    // digit is a nine
+    let kept = usize::try_from(keep.max(0)).unwrap_or(0).min(bytes.len());
+    let round_up = keep >= 0 && kept < bytes.len() && bytes[kept] >= b'5';
+    let mut bump = None;
+    let mut carry_out = false;
+    if round_up {
+        bump = bytes[..kept].iter().rposition(|&b| b != b'9');
+        if bump.is_none() {
+            carry_out = true;
+            point += 1;
+        }
+    }
+    let digit = |index: i64| -> char {
+        let Ok(i) = usize::try_from(index) else { return '0' };
+        if carry_out {
+            return if i == 0 { '1' } else { '0' };
+        }
+        if i >= kept {
+            return '0';
+        }
+        match bump {
+            Some(b) if i == b => char::from(bytes[i] + 1),
+            Some(b) if i > b => '0',
+            _ => char::from(bytes[i]),
+        }
+    };
+    let int: String = if point <= 0 { "0".to_string() } else { (0..point).map(digit).collect() };
+    let frac: String = (0..decimals as i64).map(|k| digit(point + k)).collect();
+    (int, frac)
 }
 
 /// Rounds an integer digit string `digits × 10^-scale` to `significant`
@@ -254,9 +334,7 @@ pub(crate) fn format(num: &Num, format: &str, culture: &Culture) -> Result<Strin
         'D' => {
             let Num::Int(i, _) = num else { return Err(INVALID.to_string()) };
             let mut digits = i.magnitude().to_string();
-            while digits.len() < precision.unwrap_or(0) {
-                digits.insert(0, '0');
-            }
+            pad_zeros(&mut digits, precision.unwrap_or(0));
             if num.negative() { format!("{minus}{digits}") } else { digits }
         }
         'E' => {
@@ -298,9 +376,7 @@ pub(crate) fn format(num: &Num, format: &str, culture: &Culture) -> Result<Strin
             if upper {
                 digits = digits.to_uppercase();
             }
-            while digits.len() < precision.unwrap_or(0) {
-                digits.insert(0, '0');
-            }
+            pad_zeros(&mut digits, precision.unwrap_or(0));
             digits
         }
         'B' => {
@@ -311,9 +387,7 @@ pub(crate) fn format(num: &Num, format: &str, culture: &Culture) -> Result<Strin
             } else {
                 i.to_str_radix(2)
             };
-            while digits.len() < precision.unwrap_or(0) {
-                digits.insert(0, '0');
-            }
+            pad_zeros(&mut digits, precision.unwrap_or(0));
             digits
         }
         _ => return Err(INVALID.to_string()),
@@ -329,6 +403,10 @@ fn general(num: &Num, precision: Option<usize>, culture: &Culture, upper: bool) 
             Num::Float(f) => localize(format_f32(*f)),
             Num::Int(i, _) => i.to_string(),
             Num::Decimal(d) => localize(d.to_string()),
+            Num::Scaled(..) => {
+                let (digits, exponent) = num.scientific(17);
+                localize(format!("{}E+{exponent}", trim_zeros(&digits)))
+            }
         };
     };
     let (digits, exponent) = num.scientific(p);
@@ -452,6 +530,7 @@ fn custom(num: &Num, format: &str, culture: &Culture) -> String {
         Num::Double(d) => *d == 0.0,
         Num::Float(f) => *f == 0.0,
         Num::Decimal(d) => d.is_zero(),
+        Num::Scaled(d, _) => *d == 0.0,
     };
     let (section, explicit_negative) = if zero_value && sections.len() >= 3 && !sections[2].is_empty() {
         (sections[2].as_str(), true)
@@ -582,23 +661,37 @@ fn custom_section(num: &Num, section: &str, culture: &Culture) -> (String, bool)
     let min_int = int_placeholders.iter().position(|z| *z).map_or(0, |i| int_placeholders.len() - i);
 
     let scaled = num.scale10(scale_shift);
+    // .NET formats binary floats with custom formats from their first 15
+    // significant digits (7 for `float`), then rounds again to the format
+    let buffer = match &scaled {
+        Num::Double(_) | Num::Scaled(..) => Some((scaled.scientific(15), 15)),
+        Num::Float(_) => Some((scaled.scientific(7), 7)),
+        Num::Int(..) | Num::Decimal(_) => None,
+    };
     let (mut int_digits, mut frac_digits, exponent) = if exponent_index.is_some() {
         let int_count = int_placeholders.len().max(1);
         let significant = int_count + max_frac;
-        let (digits, e) = scaled.scientific(significant);
+        let (mut digits, e) = match &buffer {
+            Some(((digits, e), precision)) => round_digits(digits, *precision - 1 - e, significant),
+            None => scaled.scientific(significant),
+        };
         let exp = if digits.chars().all(|c| c == '0') { 0 } else { e - (int_count as i32 - 1) };
+        while digits.len() < significant {
+            digits.push('0');
+        }
         (digits[..int_count].to_string(), digits[int_count..].to_string(), Some(exp))
     } else {
-        let (i, f) = scaled.fixed(max_frac);
+        let (i, f) = match &buffer {
+            Some(((digits, e), _)) => fixed_from_digits(digits, *e, max_frac),
+            None => scaled.fixed(max_frac),
+        };
         (i, f, None)
     };
     let zero = is_zero(&int_digits, &frac_digits);
     // Integer digits: strip leading zeros, then pad to the minimum count.
     let trimmed = int_digits.trim_start_matches('0').to_string();
     int_digits = trimmed;
-    while int_digits.len() < min_int {
-        int_digits.insert(0, '0');
-    }
+    pad_zeros(&mut int_digits, min_int);
     while frac_digits.len() > min_frac && frac_digits.ends_with('0') {
         frac_digits.pop();
     }
@@ -672,6 +765,19 @@ mod tests {
         assert_eq!(f(Value::Int(42), "D5"), "00042");
         assert_eq!(f(Value::Double(12345.678), "G3"), "1.23E+04");
         assert_eq!(f(Value::Double(1.5), "C"), "\u{a4}1.50");
+    }
+
+    #[test]
+    fn fixed_digits_round_half_away_from_zero() {
+        let f = |digits: &str, exponent: i32, decimals: usize| fixed_from_digits(digits, exponent, decimals);
+        assert_eq!(f("170000000000000", 308, 0).0.len(), 309);
+        assert_eq!(f("500000000000000", -1, 0), ("1".into(), String::new()));
+        assert_eq!(f("999500000000000", 0, 2), ("10".into(), "00".into()));
+        assert_eq!(f("400000000000000", -5, 4), ("0".into(), "0000".into()));
+        assert_eq!(f("600000000000000", -5, 4), ("0".into(), "0001".into()));
+        assert_eq!(f("123456789012346", 2, 3), ("123".into(), "457".into()));
+        assert_eq!(f("000000000000000", 0, 2), ("0".into(), "00".into()));
+        assert_eq!(f("100000000000000", -400, 2), ("0".into(), "00".into()));
     }
 
     #[test]

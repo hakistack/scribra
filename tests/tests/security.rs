@@ -71,6 +71,33 @@ fn renders_are_safe_on_small_thread_stacks() {
 }
 
 #[test]
+fn small_stacks_survive_the_whole_native_depth_budget() {
+    // The interpreter checks the remaining stack every few frames, not on
+    // every one (Context::needs_stack_check). With the recursion limit off,
+    // these renders go down to the native depth budget (10,000 frames) on a
+    // 128 KiB thread, through script calls, pipes into builtins and nested blocks.
+    if !scribra::syntax::stack::CAN_GROW {
+        return;
+    }
+    let handle = std::thread::Builder::new()
+        .stack_size(128 * 1024)
+        .spawn(|| {
+            let limits = Limits { recursion_limit: 0, loop_limit: 0, ..Limits::default() };
+            let engine = Engine::builder().limits(limits).build();
+            for source in [
+                "{{ func f; ret f; end; f }}",
+                "{{ func f(x); ret (x | string.upcase | f) + 'a'; end; f 'a' }}",
+                "{{ func f; if true; while true; ret f; end; end; end; f }}",
+            ] {
+                let e = render(&engine, source).expect_err(source);
+                assert!(e.to_string().contains("near to stack overflow"), "{source}: {e}");
+            }
+        })
+        .expect("spawn");
+    handle.join().expect("no stack overflow");
+}
+
+#[test]
 fn deeply_nested_parentheses_are_a_parse_error() {
     let source = format!("{{{{ {}1{} }}}}", "(".repeat(10_000), ")".repeat(10_000));
     let e = Template::parse(&source).expect_err("depth limit");
@@ -533,4 +560,153 @@ mod html_mode {
             let _ = render_html(&engine, sample);
         }
     }
+}
+
+// ----------------------------------------------------------------------
+// Regressions from the performance audit (docs/performance/audit.md, P0)
+// ----------------------------------------------------------------------
+
+/// Runs `f` and fails when it takes longer than `limit` (a quadratic path
+/// on these inputs takes minutes).
+fn within<T>(limit: Duration, f: impl FnOnce() -> T) -> T {
+    let start = Instant::now();
+    let value = f();
+    let elapsed = start.elapsed();
+    assert!(elapsed < limit, "took {elapsed:?}, limit {limit:?}");
+    value
+}
+
+#[test]
+fn long_runs_of_escape_markers_lex_in_linear_time() {
+    let engine = Engine::new();
+    let n = 200_000;
+    // `{` followed by a long run of `%` and no second `{`: plain text
+    let text = format!("{{{}", "%".repeat(n));
+    let out = within(Duration::from_secs(2), || render(&engine, &text)).unwrap();
+    assert_eq!(out, text);
+    // an escape block whose content is full of `}` followed by `%` runs
+    let body = "}%%%%%%%%".repeat(n / 8);
+    let text = format!("{{%%%%%%%%{{{body}}}%%%%%%%%}}");
+    within(Duration::from_secs(2), || render(&engine, &text)).unwrap();
+}
+
+#[test]
+fn growing_an_array_by_index_respects_the_collection_limit() {
+    let engine = Engine::builder().limits(Limits::strict()).build();
+    let e = expect_kind(render(&engine, "{{ a = []; a[2000000000] = 1; a.size }}"), ErrorKind::ResourceLimit);
+    assert!(e.to_string().contains("exceeds the limit"), "{e}");
+    // within the limit, the array still grows with nulls
+    assert_eq!(render(&engine, "{{ a = []; a[3] = 1; a.size }}").unwrap(), "4");
+}
+
+#[test]
+fn percent_scaling_that_overflows_a_double_does_not_panic() {
+    let engine = Engine::new();
+    // outputs checked against Scriban 7.6.1: `1.7e308 * 100` overflows a
+    // double (this panicked, and `0%` printed `inf%`), .NET scales the digits
+    assert_eq!(render(&engine, "{{ 1.7e308 | math.format '0E0%' }}").unwrap(), "2E310%");
+    assert_eq!(render(&engine, "{{ 1.7e308 | math.format '0%' }}").unwrap(), format!("17{}%", "0".repeat(309)));
+    assert_eq!(render(&engine, "{{ 1e308 | math.format '0E0%' }}").unwrap(), "1E310%");
+    let fixed = render(&engine, "{{ 1e308 | math.format '0%' }}").unwrap();
+    assert!(fixed.starts_with("1000") && fixed.ends_with("0%") && fixed.len() == 312, "{fixed}");
+    // many percent signs scale a decimal or an int far beyond a double
+    render(&engine, "{{ 1.5 | math.format '0E0%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%' }}").unwrap();
+    render(&engine, "{{ 1e300 | math.format 'P2' }}").unwrap();
+}
+
+#[test]
+fn sorting_values_that_do_not_compare_is_an_error_not_a_panic() {
+    let engine = Engine::new();
+    for list in ["[2, 'a', 1]", "[1, 'b', 2, 'a', 3, true, 'c', 0]", "[[1], [2]]", "[{}, {}]", "[null, 1, 'x']"] {
+        let source = format!("{{{{ {list} | array.sort }}}}");
+        let e = render(&engine, &source).expect_err(&source);
+        assert!(e.to_string().contains("Failed to compare two elements in the array."), "{source}: {e}");
+    }
+    // a big mixed list (where a non-total comparator is most likely to be
+    // detected by the standard library's sort)
+    let items: Vec<String> = (0..2000).map(|i| if i % 3 == 0 { format!("'{i}'") } else { i.to_string() }).collect();
+    let source = format!("{{{{ [{}] | array.sort }}}}", items.join(","));
+    assert!(render(&engine, &source).is_err());
+    // comparable lists still sort; nulls go first; one non-null never compares
+    assert_eq!(render(&engine, "{{ [3, null, 1.5, 2] | array.sort }}").unwrap(), "[null, 1.5, 2, 3]");
+    assert_eq!(render(&engine, "{{ [null, [1], null] | array.sort | array.size }}").unwrap(), "3");
+}
+
+#[test]
+fn date_offsets_with_huge_digit_runs_do_not_overflow() {
+    let engine = Engine::new();
+    // not a date (the offset does not fit): the result of a failed parse,
+    // `01 Jan 0001` in Scriban 7.6.1 (the overflow used to wrap into a date)
+    let failed = render(&engine, "{{ date.parse 'not a date' }}").unwrap();
+    assert_eq!(failed, "01 Jan 0001");
+    assert_eq!(render(&engine, "{{ date.parse '10:00 +99999999999999999999' }}").unwrap(), failed);
+    assert_eq!(render(&engine, "{{ date.parse '10:00 +9223372036854775807' }}").unwrap(), failed);
+}
+
+#[test]
+fn printing_large_arrays_and_objects_is_linear() {
+    let engine = Engine::builder().limits(Limits { loop_limit: 0, ..Limits::default() }).build();
+    // about 1 MiB of output, close to the default string limit
+    let out =
+        within(Duration::from_secs(3), || render(&engine, "{{ a = 1..150000 | array.limit 150000; a }}")).unwrap();
+    assert!(out.len() > 1_000_000, "{}", out.len());
+    within(Duration::from_secs(3), || {
+        render(&engine, "{{ (1..150000 | array.limit 150000) | object.to_json | string.size }}")
+    })
+    .unwrap();
+}
+
+#[test]
+fn long_format_patterns_are_linear() {
+    let engine = Engine::new();
+    let colons = ":".repeat(200_000);
+    let slashes = "/".repeat(200_000);
+    within(Duration::from_secs(3), || {
+        render(&engine, &format!("{{{{ date.now | date.to_string '{colons}' | string.size }}}}"))
+    })
+    .unwrap();
+    within(Duration::from_secs(3), || {
+        render(&engine, &format!("{{{{ (date.parse_exact '' '{slashes}') ?? 'x' }}}}")).ok()
+    });
+    within(Duration::from_secs(3), || {
+        render(&engine, &format!("{{{{ 1 | math.format 'D{}' | string.size }}}}", 900_000))
+    })
+    .unwrap();
+    let long = "a".repeat(400_000);
+    within(Duration::from_secs(3), || {
+        render(&engine, &format!("{{{{ '{long}' | regex.replace 'a' 'bb' | string.size }}}}"))
+    })
+    .unwrap();
+}
+
+#[test]
+fn json_strings_parse_in_linear_time() {
+    let engine = Engine::new();
+    let text = "é".repeat(300_000);
+    let out = within(Duration::from_secs(3), || {
+        render(&engine, &format!("{{{{ (object.from_json '\"{text}\"') | string.size }}}}"))
+    })
+    .unwrap();
+    assert_eq!(out, "300000");
+    // `\u` takes four hex digits, never a sign
+    assert!(render(&engine, r#"{{ object.from_json '"\u+041"' }}"#).is_err());
+}
+
+#[test]
+fn cyclic_structures_stop_without_limits() {
+    let engine = Engine::builder().limits(Limits::unlimited()).build();
+    let e = expect_kind(render(&engine, "{{ a = [1]; a[0] = a; a }}"), ErrorKind::ResourceLimit);
+    assert!(e.to_string().contains("stack overflow"), "{e}");
+    let e =
+        expect_kind(render(&engine, "{{ a = [1]; a[0] = a; b = [1]; b[0] = b; a == b }}"), ErrorKind::ResourceLimit);
+    assert!(e.to_string().contains("stack overflow"), "{e}");
+}
+
+#[test]
+fn many_short_lived_collections_do_not_accumulate() {
+    // every call allocates an `arguments` array; the registry of render
+    // collections is compacted as it grows
+    let engine = Engine::builder().limits(Limits { loop_limit: 0, ..Limits::default() }).build();
+    let out = render(&engine, "{{ func f(x); ret x; end; s = 0; for i in 1..200000; s = s + f(1); end; s }}").unwrap();
+    assert_eq!(out, "200000");
 }

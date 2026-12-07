@@ -7,8 +7,9 @@
 //! and replacement substitutions (`$1`, `${name}`, `$$`, `$&`, `` $` ``,
 //! `$'`, `$+`, `$_`) follow .NET.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::rc::Rc;
 
 use regex::{Captures, Regex, RegexBuilder};
 use scribra_runtime::{Args, Object, ParamKind, Result, Value};
@@ -24,18 +25,51 @@ struct Compiled {
     order: Vec<usize>,
 }
 
-/// Compiled patterns keyed by `(pattern, options)`.
-type Cache = HashMap<(String, String), Arc<Compiled>>;
+/// Compiled patterns by options, then pattern: two maps keyed by `String`
+/// can be searched with `&str`, so a hit allocates nothing.
+#[derive(Default)]
+struct Cache {
+    by_options: HashMap<String, HashMap<String, Rc<Compiled>>>,
+    len: usize,
+}
 
-static CACHE: Mutex<Option<Cache>> = Mutex::new(None);
+impl Cache {
+    fn get(&self, options: &str, pattern: &str) -> Option<Rc<Compiled>> {
+        self.by_options.get(options)?.get(pattern).cloned()
+    }
+
+    fn insert(&mut self, options: &str, pattern: &str, compiled: Rc<Compiled>) {
+        if self.len >= CACHE_LIMIT {
+            // evict one pattern: a template cycling through more patterns
+            // than fit keeps most of them, instead of losing all at once
+            if let Some(patterns) = self.by_options.values_mut().find(|p| !p.is_empty())
+                && let Some(victim) = patterns.keys().next().cloned()
+            {
+                patterns.remove(&victim);
+                self.len -= 1;
+            }
+        }
+        let patterns = self.by_options.entry(options.to_string()).or_default();
+        if patterns.insert(pattern.to_string(), compiled).is_none() {
+            self.len += 1;
+        }
+    }
+}
+
+thread_local! {
+    /// One cache per thread, so that threads rendering at the same time do
+    /// not wait on a shared lock. A render runs on one thread, so it sees
+    /// every pattern it compiled.
+    static CACHE: RefCell<Cache> = RefCell::new(Cache::default());
+}
+/// Patterns kept per thread; one is evicted for each new one past this.
 const CACHE_LIMIT: usize = 256;
 const SIZE_LIMIT: usize = 10 * 1024 * 1024;
 
-fn compile(args: &Args, pattern: &str, options: Option<&str>) -> Result<Arc<Compiled>> {
-    let options = options.unwrap_or("").to_string();
-    let key = (pattern.to_string(), options.clone());
-    if let Some(found) = CACHE.lock().unwrap_or_else(PoisonError::into_inner).as_ref().and_then(|c| c.get(&key)) {
-        return Ok(found.clone());
+fn compile(args: &Args, pattern: &str, options: Option<&str>) -> Result<Rc<Compiled>> {
+    let options = options.unwrap_or("");
+    if let Some(found) = CACHE.with_borrow(|c| c.get(options, pattern)) {
+        return Ok(found);
     }
     let mut builder = RegexBuilder::new(pattern);
     builder.size_limit(SIZE_LIMIT).dfa_size_limit(SIZE_LIMIT).nest_limit(250);
@@ -63,13 +97,8 @@ fn compile(args: &Args, pattern: &str, options: Option<&str>) -> Result<Arc<Comp
     let mut order = vec![0];
     order.extend((1..names.len()).filter(|&i| names[i].is_none()));
     order.extend((1..names.len()).filter(|&i| names[i].is_some()));
-    let compiled = Arc::new(Compiled { regex, order });
-    let mut cache = CACHE.lock().unwrap_or_else(PoisonError::into_inner);
-    let map = cache.get_or_insert_with(HashMap::new);
-    if map.len() >= CACHE_LIMIT {
-        map.clear();
-    }
-    map.insert(key, compiled.clone());
+    let compiled = Rc::new(Compiled { regex, order });
+    CACHE.with_borrow_mut(|cache| cache.insert(options, pattern, Rc::clone(&compiled)));
     Ok(compiled)
 }
 
@@ -304,17 +333,26 @@ pub(crate) fn namespace() -> Object {
             let limit = ctx.limits.limit_to_string as u64;
             let mut out = String::with_capacity(text.len());
             let mut last = 0;
-            for caps in compiled.regex.captures_iter(text) {
+            // UTF-16 length of `out[..counted]`, extended by what each match
+            // adds, so the limit check stays linear in the output
+            let (mut units, mut counted) = (0usize, 0usize);
+            for (n, caps) in compiled.regex.captures_iter(text).enumerate() {
+                if n & 0x3ff == 0x3ff {
+                    ctx.check_cancelled(args.span())?;
+                }
                 let m = caps.get(0).map_or(0..0, |m| m.range());
                 out.push_str(&text[last..m.start]);
                 expand(&compiled, &caps, text, replacement, &mut out);
                 last = m.end;
                 if limit > 0 {
-                    verify_len(ctx, args, utf16_len(&out) as u64)?;
+                    units += utf16_len(&out[counted..]);
+                    counted = out.len();
+                    verify_len(ctx, args, units as u64)?;
                 }
             }
             out.push_str(&text[last..]);
-            verify_len(ctx, args, utf16_len(&out) as u64)?;
+            units += utf16_len(&out[counted..]);
+            verify_len(ctx, args, units as u64)?;
             Ok(Value::from(out))
         },
     );
@@ -323,7 +361,11 @@ pub(crate) fn namespace() -> Object {
         let text = str_or_empty(args.get(0));
         let mut parts = Vec::new();
         let mut last = 0;
-        for caps in compiled.regex.captures_iter(text) {
+        for (n, caps) in compiled.regex.captures_iter(text).enumerate() {
+            if n & 0x3ff == 0x3ff {
+                ctx.check_cancelled(args.span())?;
+                ctx.check_collection_size(args.span(), parts.len())?;
+            }
             let m = caps.get(0).map_or(0..0, |m| m.range());
             parts.push(Value::from(&text[last..m.start]));
             for &i in compiled.order.iter().skip(1) {
@@ -334,6 +376,7 @@ pub(crate) fn namespace() -> Object {
             last = m.end;
         }
         parts.push(Value::from(&text[last..]));
+        ctx.check_collection_size(args.span(), parts.len())?;
         Ok(array(ctx, parts))
     });
     ns.add("unescape", &[req_nn("pattern", Str)], |_, args| {

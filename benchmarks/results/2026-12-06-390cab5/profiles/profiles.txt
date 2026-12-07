@@ -1,0 +1,4 @@
+default build_s=14 cli_bytes=4745472
+thin build_s=26 cli_bytes=4753664
+fat build_s=28 cli_bytes=3538608
+size build_s=21 cli_bytes=2032096

@@ -1450,14 +1450,16 @@ impl<'a> Parser<'a> {
         parent: Ctx,
         parent_expr: bool,
         precedence: u32,
-        message: Option<String>,
+        message: Option<&'static str>,
         mode: Mode,
         allow_assignment: bool,
     ) -> PResult<Option<Expr>> {
         if self.is_start_of_expression() {
             return self.parse_expression(parent, parent_expr, precedence, mode, allow_assignment);
         }
-        let message = message.unwrap_or_else(|| format!("Expecting <expression> instead of `{}`", self.cur_log()));
+        // `message` is the text before the current token; the diagnostic is
+        // only built here, on the error path
+        let message = format!("{}{}`", message.unwrap_or("Expecting <expression> instead of `"), self.cur_log());
         let loc = self.loc_cur();
         self.log_node(parent.node, loc, &message);
         Ok(None)
@@ -1721,12 +1723,11 @@ impl<'a> Parser<'a> {
         self.enter_expression()?;
         let start = left.span.start;
         self.expect_token(TokenKind::OpenBracket);
-        let message = format!("Expecting <index_expression> instead of `{}`", self.cur_log());
         let index = self.expect_and_parse_expression(
             Ctx::new(Node::Indexer, start),
             st.function_call.is_some(),
             0,
-            Some(message),
+            Some("Expecting <index_expression> instead of `"),
             st.mode,
             true,
         )?;
@@ -1830,12 +1831,11 @@ impl<'a> Parser<'a> {
             self.next_token();
             span
         };
-        let message = format!("Expecting an <expression> to the right of the operator instead of `{}`", self.cur_log());
         let right = self.expect_and_parse_expression(
             Ctx::new(Node::Binary, start),
             st.function_call.is_some() || st.parent_expr,
             new_precedence,
-            Some(message),
+            Some("Expecting an <expression> to the right of the operator instead of `"),
             if implicit { Mode::Default } else { st.mode },
             true,
         )?;
@@ -2332,10 +2332,10 @@ impl<'a> Parser<'a> {
         }
         let inner_end = end.saturating_sub(1).max(begin);
         let inner = self.text.get(begin..inner_end).unwrap_or("");
-        let value = self.unescape(inner, true);
+        let value: Arc<str> = Arc::from(self.unescape(inner, true).as_ref());
         self.next_token();
         let quote = if quote == '\'' { QuoteKind::Single } else { QuoteKind::Double };
-        Expr::new(ExprKind::Literal(Literal::String(Arc::from(value), quote)), span)
+        Expr::new(ExprKind::Literal(Literal::String(value, quote)), span)
     }
 
     fn parse_string(&mut self) -> Expr {
@@ -2343,9 +2343,9 @@ impl<'a> Parser<'a> {
         let text = self.cur_text();
         let quote = if text.starts_with('\'') { QuoteKind::Single } else { QuoteKind::Double };
         let inner = text.get(1..text.len().saturating_sub(1)).unwrap_or("");
-        let value = self.unescape(inner, false);
+        let value: Arc<str> = Arc::from(self.unescape(inner, false).as_ref());
         self.next_token();
-        Expr::new(ExprKind::Literal(Literal::String(Arc::from(value), quote)), span)
+        Expr::new(ExprKind::Literal(Literal::String(value, quote)), span)
     }
 
     fn parse_verbatim_string(&mut self) -> Expr {
@@ -2358,9 +2358,10 @@ impl<'a> Parser<'a> {
     }
 
     /// Decodes escape sequences of a string literal body.
-    fn unescape(&mut self, inner: &str, interpolated: bool) -> String {
+    fn unescape<'s>(&mut self, inner: &'s str, interpolated: bool) -> std::borrow::Cow<'s, str> {
         if !inner.contains('\\') {
-            return inner.to_string();
+            // no escape: the literal is the source text (one copy, into the AST)
+            return std::borrow::Cow::Borrowed(inner);
         }
         let chars: Vec<char> = inner.chars().collect();
         let mut out = String::with_capacity(inner.len());
@@ -2411,7 +2412,7 @@ impl<'a> Parser<'a> {
             }
             i += 1;
         }
-        out
+        std::borrow::Cow::Owned(out)
     }
 
     fn parse_integer(&mut self) -> Expr {

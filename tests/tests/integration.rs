@@ -225,3 +225,425 @@ fn strict_variables_report_unknown_names() {
     let e = strict.compile(source).and_then(|t| t.render_value(&model)).expect_err("strict");
     assert_eq!(e.to_string(), "<input>(1,15) : error : The variable or function `unknown` was not found");
 }
+
+/// Names that hide a builtin namespace, at every scope a lookup walks.
+/// Expected outputs come from Scriban 7.6.1 (tools/scriban-oracle).
+#[test]
+fn variables_shadow_builtin_namespaces() {
+    let engine = Engine::new();
+    let render = |source: &str| engine.compile(source).unwrap().render(&context! {}).unwrap();
+    assert_eq!(render("{{ string = 1 }}{{ string }}"), "1");
+    assert_eq!(render("{{ string = {upcase: 'mine'} }}{{ string.upcase }}"), "mine");
+    assert_eq!(render("{{ 'a' | string.upcase }}{{ string = 'S' }}{{ string }}"), "AS");
+    assert_eq!(render("{{ for string in [1, 2] }}{{ string }}{{ end }}{{ 'x' | string.upcase }}"), "12X");
+    assert_eq!(render("{{ func f(string); ret string; end; f 3 }}{{ 'y' | string.upcase }}"), "3Y");
+    assert_eq!(render("{{ func g; $string = 5; ret $string; end; g }}{{ 'z' | string.upcase }}"), "5Z");
+    assert_eq!(render("{{ o = {string: 7} }}{{ with o }}{{ string }}{{ end }}{{ 'w' | string.upcase }}"), "7W");
+    let model = context! { string: "model-value" };
+    let template = engine.compile("{{ string }}|{{ -1 | math.abs }}|{{ string.upcase }}").unwrap();
+    assert_eq!(template.render(&model).unwrap(), "model-value|1|");
+    // A shadow lasts for its render only.
+    assert_eq!(render("{{ 'q' | string.upcase }}"), "Q");
+}
+
+/// A render remembers where it found a builtin or engine global (the
+/// runtime's scope cache). A name that appears later in a scope above, or a
+/// scope pushed or popped, must be seen by the next read: the same reads as
+/// [`variables_shadow_builtin_namespaces`], repeated in loops so that the
+/// first read is cached before the shadow appears.
+#[test]
+fn shadows_that_appear_after_a_cached_read_are_seen() {
+    let engine = Engine::builder().function("f", || "host").build();
+    let render = |source: &str| engine.compile(source).unwrap().render(&context! {}).unwrap();
+    // a top-level assignment (the render's global object gains the name)
+    assert_eq!(
+        render("{{ for i in 1..3 }}{{ f }},{{ if i == 2 }}{{ f = 'mine' }}{{ end }}{{ end }}"),
+        "host,host,mine,"
+    );
+    assert_eq!(
+        render(
+            "{{ for i in 1..3 }}{{ if i < 3 }}{{ 'a' | string.upcase }}{{ else }}{{ string.upcase }}{{ end }}\
+             {{ if i == 2 }}{{ string = {upcase: 'b'} }}{{ end }}{{ end }}"
+        ),
+        "AAb"
+    );
+    // a loop variable of a later loop, and the same name after that loop
+    assert_eq!(
+        render(
+            "{{ for i in 1..2 }}{{ f }}{{ end }}|{{ for f in [1, 2] }}{{ f }}{{ end }}|{{ for i in 1..2 }}{{ f }}{{ end }}"
+        ),
+        "hosthost|12|hosthost"
+    );
+    // nested loops: the inner loop variable is new on each outer iteration
+    assert_eq!(
+        render("{{ for i in 1..2 }}{{ f }}{{ for f in [i] }}{{ f }}{{ end }}{{ f }};{{ end }}"),
+        "host1host;host2host;"
+    );
+    // function scopes: a parameter, then the caller again
+    assert_eq!(
+        render("{{ func g(f); ret f; end }}{{ for i in 1..2 }}{{ f }}{{ g i }}{{ end }}{{ f }}"),
+        "host1host2host"
+    );
+    // a function that reads the global name before and after a caller's
+    // scope gains it
+    assert_eq!(render("{{ func h; ret f; end }}{{ h }}{{ h }}{{ f = 'x' }}{{ h }}"), "hosthostx");
+    // `with`: a scope pushed and popped around cached reads
+    assert_eq!(
+        render("{{ o = {f: 'with'} }}{{ for i in 1..2 }}{{ f }}{{ with o }}{{ f }}{{ end }}{{ f }};{{ end }}"),
+        "hostwithhost;hostwithhost;"
+    );
+    // `this` writes to the global object like an assignment
+    assert_eq!(render("{{ for i in 1..2 }}{{ f }}{{ this.f = 'self' }}{{ end }}{{ f }}"), "hostselfself");
+    // one read (in a function) under different scopes: a caller's loop
+    // variable, a `with` object, then neither
+    assert_eq!(render("{{ func h; ret f; end }}{{ h }}{{ for f in [1] }}{{ h }}{{ end }}{{ h }}"), "host1host");
+    assert_eq!(
+        render("{{ func h; ret f; end }}{{ o = {f: 'with'} }}{{ h }}{{ with o }}{{ h }}{{ end }}{{ h }}"),
+        "hostwithhost"
+    );
+    // a model member always comes first
+    let template = engine.compile("{{ for i in 1..2 }}{{ f }}{{ end }}").unwrap();
+    assert_eq!(template.render(&context! { f: "model" }).unwrap(), "modelmodel");
+    assert_eq!(template.render(&context! {}).unwrap(), "hosthost");
+}
+
+/// The `for`/`while` state is kept as scalars and written to the loop object
+/// on each step. These outputs were checked against the reference build
+/// (before that change) and must not move.
+#[test]
+fn loop_state_reads_match_the_reference() {
+    let render = |source: &str| Template::parse(source).unwrap().render(&context! {}).unwrap();
+    assert_eq!(
+        render(
+            "{{ for i in 1..4 }}{{ for.index }},{{ for.first }},{{ for.last }},{{ for.even }},\
+             {{ for.odd }},{{ for.rindex }},{{ for.changed }};{{ end }}"
+        ),
+        "0,true,false,true,false,3,true;1,false,false,false,true,2,true;\
+         2,false,false,true,false,1,true;3,false,true,false,true,0,true;"
+    );
+    assert_eq!(
+        render("{{ for i in 1..4 }}{{ if i == 3 }}{{ for.index }}/{{ for.rindex }}/{{ for.last }}{{ end }}{{ end }}"),
+        "2/1/false"
+    );
+    // a captured loop object keeps the state of the last step
+    assert_eq!(
+        render(
+            "{{ for i in 1..3 }}{{ if i == 1 }}{{ s = for }}{{ end }}{{ end }}{{ s.index }}|{{ s.last }}|{{ s.length }}"
+        ),
+        "2|true|3"
+    );
+    assert_eq!(render("{{ for i in [1,1,2,2,3] }}{{ for.changed }} {{ end }}"), "true false true false true ");
+    assert_eq!(
+        render("{{ for i in 1..3 }}{{ for j in 1..2 }}{{ for.index }}{{ end }}:{{ for.index }} {{ end }}"),
+        "01:0 01:1 01:2 "
+    );
+    assert_eq!(render("{{ for i in [3,4,5] reversed }}{{ i }}{{ for.index }}{{ end }}"), "504132");
+    assert_eq!(render("{{ for i in [1,2,3] offset: 1 limit: 1 }}{{ i }}{{ for.length }}{{ end }}"), "21");
+    assert_eq!(
+        render("{{ tablerow i in [1,2,3,4,5,6,7] cols: 3 }}{{ tablerow.col }}{{ tablerow.index }}{{ end }}"),
+        "<tr class=\"row1\"><td class=\"col1\">00</td><td class=\"col2\">11</td><td class=\"col3\">22</td></tr>\n\
+         <tr class=\"row2\"><td class=\"col1\">03</td><td class=\"col2\">14</td><td class=\"col3\">25</td></tr>\n\
+         <tr class=\"row3\"><td class=\"col1\">06</td></tr>\n"
+    );
+    assert_eq!(
+        render(
+            "{{ i = 0 }}{{ while i < 4 }}{{ while.index }}{{ while.first }}{{ while.even }};{{ i = i + 1 }}{{ end }}"
+        ),
+        "0truetrue;1falsefalse;2falsetrue;3falsefalse;"
+    );
+    // errors that name the loop variable stay the same
+    let error = |source: &str| Template::parse(source).unwrap_err().to_string();
+    assert!(
+        error("{{ i = 0 }}{{ while i < 2 }}{{ while.rindex }}{{ i = i + 1 }}{{ end }}")
+            .contains("<while.rindex> is invalid")
+    );
+    assert!(error("{{ tablerow i in 1..2 }}{{ tablerow.col0 }}{{ end }}").contains("<tablerow.col0> is not supported"));
+}
+
+/// Sealed collections (`Value::seal`): read-only for good, read without
+/// locks.
+mod sealing {
+    use super::*;
+    use scribra::{Array, Object};
+
+    fn sample() -> Value {
+        let inner = Array::from_vec(vec![Value::from(1), Value::from(2)]);
+        let object = Object::new();
+        object.insert("items", Value::Array(inner));
+        object.insert("name", "Ada");
+        Value::Object(object)
+    }
+
+    #[test]
+    fn seal_is_recursive_and_final() {
+        let model = sample();
+        model.seal();
+        let object = model.as_object().unwrap();
+        let items = object.get("items").unwrap();
+        let items = items.as_array().unwrap();
+        assert!(object.is_sealed() && object.is_readonly());
+        assert!(items.is_sealed() && items.is_readonly());
+        // `set_readonly(false)` does not unseal, and the host-setup methods
+        // that ignore read-only flags do nothing
+        object.set_readonly(false);
+        items.set_readonly(false);
+        assert!(object.is_readonly() && items.is_readonly());
+        object.insert("late", 1);
+        object.clear();
+        assert_eq!(object.len(), 2);
+        assert!(object.get("late").is_none());
+        // changes that respect read-only flags fail
+        assert!(object.set("name", Value::from("Eve")).is_err());
+        assert!(items.push(Value::from(3)).is_err());
+        assert_eq!(items.len(), 2);
+        assert_eq!(object.sealed_get("name").flatten().and_then(Value::as_str), Some("Ada"));
+        assert_eq!(items.sealed_items().map(<[Value]>::len), Some(2));
+    }
+
+    #[test]
+    fn sealed_constructors_match_insert_then_seal() {
+        let inner = Array::from_vec(vec![Value::from(1), Value::from(2)]);
+        let object = Object::sealed([("items", Value::Array(inner.clone())), ("name", Value::from("Ada"))]);
+        assert!(object.is_sealed() && object.is_readonly());
+        // collections among the values are sealed too
+        assert!(inner.is_sealed());
+        // a repeated name keeps its first place and its last value
+        let repeated = Object::sealed([("a", 1), ("b", 2), ("a", 3)]);
+        assert_eq!(repeated.keys().iter().map(|k| k.to_string()).collect::<Vec<_>>(), ["a", "b"]);
+        assert!(matches!(repeated.get("a"), Some(Value::Int(3))));
+        // big objects (past the small-object vector) too
+        let big = Object::sealed((0..40).map(|i| (format!("k{i}"), i)));
+        assert_eq!(big.len(), 40);
+        assert!(matches!(big.get("k39"), Some(Value::Int(39))));
+        assert!(big.get("k40").is_none());
+        let array = Array::sealed(vec![Value::Object(Object::new()), Value::from(2)]);
+        assert!(array.is_sealed() && array.is_readonly());
+        assert!(array.get(0).unwrap().as_object().unwrap().is_sealed());
+        // the same output as a model built with `insert` and sealed
+        let template =
+            Template::parse("{{ name }}:{{ for i in items }}{{ i }}{{ end }}:{{ items | array.size }}").unwrap();
+        let built = sample();
+        built.seal();
+        assert_eq!(template.render_value(&Value::Object(object)).unwrap(), template.render_value(&built).unwrap());
+    }
+
+    #[test]
+    fn freeze_does_not_seal() {
+        let model = sample();
+        model.freeze();
+        let object = model.as_object().unwrap();
+        assert!(object.is_readonly() && !object.is_sealed());
+        assert!(object.sealed_get("name").is_none());
+        // a frozen (unsealed) collection can be made writable again
+        object.set_readonly(false);
+        assert!(object.set("name", Value::from("Eve")).is_ok());
+    }
+
+    #[test]
+    fn sealed_and_unsealed_models_render_the_same() {
+        let template = Template::parse(
+            "{{ name }}:{{ for i in items }}{{ i }}{{ end }}:{{ items | array.size }}:{{ items[1] }}:{{ late ?? 'none' }}",
+        )
+        .unwrap();
+        let unsealed = template.render_value(&sample()).unwrap();
+        let sealed = sample();
+        sealed.seal();
+        assert_eq!(template.render_value(&sealed).unwrap(), unsealed);
+        assert_eq!(unsealed, "Ada:12:2:2:none");
+        // a template cannot change a sealed model: a top-level assignment
+        // shadows the name in its own render (as over any model)
+        let shadow = Template::parse("{{ name = 'Eve' }}{{ name }}").unwrap();
+        assert_eq!(shadow.render_value(&sealed).unwrap(), "Eve");
+        assert_eq!(template.render_value(&sealed).unwrap(), unsealed);
+        assert!(Template::parse("{{ items[0] = 9 }}").unwrap().render_value(&sealed).is_err());
+    }
+
+    #[test]
+    fn to_value_seals() {
+        let value = scribra::to_value(&BTreeMap::from([("list", vec![1, 2])])).unwrap();
+        let object = value.as_object().unwrap();
+        assert!(object.is_sealed());
+        assert!(object.get("list").unwrap().as_array().unwrap().is_sealed());
+    }
+}
+
+/// Big objects skip the hash for most absent names (a 64-bit filter of the
+/// names they hold): every name they hold must still be found, after
+/// removals, re-insertions and a move to the fixed hasher.
+#[test]
+fn big_object_lookups_survive_removal_and_reinsertion() {
+    let object = scribra::Object::new();
+    let names: Vec<String> = (0..40).map(|i| format!("name{i}")).collect();
+    for (i, name) in names.iter().enumerate() {
+        object.insert(name.as_str(), i as i64);
+    }
+    let found = |name: &str| match object.get(name) {
+        Some(Value::Int(i)) => Some(i),
+        _ => None,
+    };
+    for (i, name) in names.iter().enumerate() {
+        assert_eq!(found(name), Some(i as i64), "{name}");
+    }
+    for absent in ["", "n", "name", "name40", "Name0", "string", "x"] {
+        assert!(object.get(absent).is_none(), "{absent}");
+    }
+    for name in names.iter().step_by(3) {
+        assert!(object.remove(name).unwrap().is_some());
+        assert!(object.get(name).is_none());
+    }
+    for (i, name) in names.iter().enumerate() {
+        assert_eq!(found(name).is_some(), i % 3 != 0, "{name}");
+    }
+    object.insert("name0", 100);
+    object.insert("a much longer name than the others", 7);
+    assert_eq!(found("name0"), Some(100));
+    assert_eq!(found("a much longer name than the others"), Some(7));
+    // the fixed hasher for trusted names, then a new name (back to the
+    // seeded hasher)
+    object.seal_trusted_names();
+    assert_eq!(found("name1"), Some(1));
+    object.insert("late", 8);
+    assert_eq!(found("late"), Some(8));
+    assert_eq!(found("name2"), Some(2));
+    // the same lookups from a template
+    let template = Template::parse("{{ name1 }},{{ name3 ?? 'gone' }},{{ late }},{{ missing ?? 'none' }}").unwrap();
+    assert_eq!(template.render_value(&Value::Object(object)).unwrap(), "1,gone,8,none");
+}
+
+/// `date` is the one builtin namespace a render may change (`date.format`):
+/// each render sees its own copy, never another render's change.
+#[test]
+fn builtin_overlay_is_per_render() {
+    let engine = Engine::builder().build();
+    let render = |s: &str| engine.compile(s).unwrap().render(&Value::Null).unwrap();
+    assert_eq!(render("{{ date.format }}"), "%d %b %Y");
+    assert_eq!(render("{{ date.format = '%Y' }}{{ date.format }}|{{ string.upcase 'a' }}"), "%Y|A");
+    assert_eq!(render("{{ date.format }}"), "%d %b %Y");
+    assert_eq!(render("{{ date = 1 }}{{ date }}"), "1");
+    assert_eq!(render("{{ date.now.year > 2000 }}"), "true");
+}
+
+mod include_cache {
+    use super::*;
+    use scribra::{FileSystemLoader, IncludeRequest, TemplateLoader};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// A loader that counts the loads it serves.
+    struct Counting {
+        loads: Arc<AtomicUsize>,
+        immutable: bool,
+    }
+
+    impl TemplateLoader for Counting {
+        fn resolve(&self, request: IncludeRequest<'_>) -> Result<Option<String>, String> {
+            Ok(Some(request.name.to_string()))
+        }
+
+        fn load(&self, path: &str) -> Result<Option<String>, String> {
+            self.loads.fetch_add(1, Ordering::SeqCst);
+            Ok(Some(format!("[{path} {{{{ x }}}}]")))
+        }
+
+        fn is_immutable(&self) -> bool {
+            self.immutable
+        }
+    }
+
+    fn engine(immutable: bool, capacity: usize) -> (Engine, Arc<AtomicUsize>) {
+        let loads = Arc::new(AtomicUsize::new(0));
+        let loader = Counting { loads: loads.clone(), immutable };
+        (Engine::builder().loader(loader).include_cache(capacity).build(), loads)
+    }
+
+    const SOURCE: &str = "{{ include 'a' }}{{ include 'b' }}{{ include 'a' }}";
+
+    #[test]
+    fn immutable_loaders_are_parsed_once_per_engine() {
+        let (engine, loads) = engine(true, 8);
+        let template = engine.compile(SOURCE).expect("compile");
+        for x in 0..5 {
+            let out = template.render(&context! { x: x }).expect("render");
+            assert_eq!(out, format!("[a {x}][b {x}][a {x}]"));
+        }
+        assert_eq!(loads.load(Ordering::SeqCst), 2);
+        // shared by clones of the engine, and by other templates
+        let other = engine.clone().compile("{{ include 'b' }}").expect("compile");
+        assert_eq!(other.render(&context! { x: 9 }).expect("render"), "[b 9]");
+        assert_eq!(loads.load(Ordering::SeqCst), 2);
+        engine.clear_include_cache();
+        template.render(&context! { x: 0 }).expect("render");
+        assert_eq!(loads.load(Ordering::SeqCst), 4);
+    }
+
+    #[test]
+    fn other_loaders_load_on_every_render() {
+        let (engine, loads) = engine(false, 8);
+        let template = engine.compile(SOURCE).expect("compile");
+        for _ in 0..3 {
+            template.render(&context! { x: 1 }).expect("render");
+        }
+        // once per render: a render still reuses what it already loaded
+        assert_eq!(loads.load(Ordering::SeqCst), 6);
+    }
+
+    #[test]
+    fn a_zero_capacity_turns_the_cache_off() {
+        let (engine, loads) = engine(true, 0);
+        let template = engine.compile(SOURCE).expect("compile");
+        template.render(&context! { x: 1 }).expect("render");
+        template.render(&context! { x: 1 }).expect("render");
+        assert_eq!(loads.load(Ordering::SeqCst), 4);
+    }
+
+    #[test]
+    fn a_full_cache_drops_the_oldest_template() {
+        let (engine, loads) = engine(true, 1);
+        let template = engine.compile(SOURCE).expect("compile");
+        let out = template.render(&context! { x: 1 }).expect("render");
+        assert_eq!(out, "[a 1][b 1][a 1]");
+        // a, then b evicts a, then a evicts b
+        assert_eq!(loads.load(Ordering::SeqCst), 3);
+    }
+
+    #[test]
+    fn concurrent_renders_share_the_cache() {
+        let (engine, loads) = engine(true, 8);
+        let template = Arc::new(engine.compile(SOURCE).expect("compile"));
+        let handles: Vec<_> = (0..8)
+            .map(|x| {
+                let template = template.clone();
+                std::thread::spawn(move || {
+                    for _ in 0..20 {
+                        let out = template.render(&context! { x: x }).expect("render");
+                        assert_eq!(out, format!("[a {x}][b {x}][a {x}]"));
+                    }
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle.join().expect("thread");
+        }
+        // parsing happens outside the lock: a race may parse a path twice,
+        // never more than once per thread
+        let n = loads.load(Ordering::SeqCst);
+        assert!((2..=16).contains(&n), "{n} loads");
+    }
+
+    #[test]
+    fn filesystem_loaders_opt_in() {
+        let dir = std::env::temp_dir().join(format!("scribra-include-cache-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        std::fs::write(dir.join("part.txt"), "one").expect("write");
+        let changing = Engine::builder().loader(FileSystemLoader::new(&dir).expect("root")).build();
+        let fixed = Engine::builder().loader(FileSystemLoader::new(&dir).expect("root").immutable(true)).build();
+        let render = |engine: &Engine| engine.compile("{{ include 'part.txt' }}").unwrap().render_value(&Value::Null);
+        assert_eq!(render(&changing).expect("render"), "one");
+        assert_eq!(render(&fixed).expect("render"), "one");
+        std::fs::write(dir.join("part.txt"), "two").expect("write");
+        assert_eq!(render(&changing).expect("render"), "two");
+        assert_eq!(render(&fixed).expect("render"), "one");
+        fixed.clear_include_cache();
+        assert_eq!(render(&fixed).expect("render"), "two");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

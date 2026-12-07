@@ -336,3 +336,13 @@ d
 {{ a = [1, 2] }}{{ tablerow x in a }}{{ x }}{{ a[0] = 3 }}{{ end }}
 === bigint-to-json
 {{ [9223372036854775808] | object.to_json }}
+=== numfmt-custom-rounding
+{{ 0.5 | math.format '0' }} {{ 1.5 | math.format '0' }} {{ 2.5 | math.format '0' }} {{ 9.995 | math.format '0.00' }} {{ 0.995 | math.format '0.00' }} {{ 999.9999 | math.format '0.0' }} {{ 0.00004 | math.format '0.0000' }} {{ 0.00006 | math.format '0.0000' }} {{ -0.0001 | math.format '0.00' }}
+=== numfmt-custom-precision
+{{ 0.1 + 0.2 | math.format '0.00000000000000000000' }} {{ 1.23456789012345678 | math.format '0.0000000000000000000' }} {{ 12345678901234567890.0 | math.format '#,##0' }} {{ 0.000123456789012345678 | math.format '0.000000000000000000000000' }} {{ 1.0 / 3.0 | math.format '0.0000000000000000000E+0' }} {{ 1e16 + 1 | math.format '0' }} {{ 123456789012345678 | math.format '0' }}
+=== numfmt-custom-huge
+{{ 1.7e308 | math.format '0' }} {{ 1.7e300 | math.format '0' }} {{ 1.7e308 | math.format '0.###E+0' }} {{ 1e15 | math.format '0' }}
+=== numfmt-percent-overflow
+{{ 1.7e308 | math.format '0%' }} {{ 1.7e308 | math.format '0E0%' }} {{ 1e308 | math.format '0E0%' }} {{ 123.456 | math.format '0.0‰' }}
+=== date-parse-offset-overflow
+{{ date.parse '10:00 +99999999999999999999' }} {{ date.parse 'not a date' }}

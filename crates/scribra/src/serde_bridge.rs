@@ -13,10 +13,12 @@ use serde::ser::{self, Serialize};
 
 use crate::{Array, Error, Object, Span, Value};
 
-/// Converts serializable data into a frozen [`Value`].
+/// Converts serializable data into a sealed [`Value`]: read-only for good,
+/// and read without locks, so one converted model can be shared by many
+/// concurrent renders ([`Value::seal`]).
 pub fn to_value<T: Serialize + ?Sized>(data: &T) -> Result<Value, Error> {
     let value = data.serialize(ValueSerializer).map_err(|e| Error::new(Span::default(), e.0))?;
-    value.freeze();
+    value.seal();
     Ok(value)
 }
 

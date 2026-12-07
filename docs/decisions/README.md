@@ -14,19 +14,23 @@ marked as an intentional divergence say how the divergence is tested.
 | [0004](0004-parser-and-depth-limits.md) | Parser: recursive descent with precedence climbing, and depth limits | Accepted |
 | [0005](0005-ast-with-spans-instead-of-cst.md) | AST with spans instead of a concrete syntax tree | Accepted |
 | [0006](0006-tree-walking-interpreter.md) | Execution: tree-walking interpreter over an immutable `Arc<Page>` | Accepted |
-| [0007](0007-value-model.md) | Value model | Accepted |
+| [0007](0007-value-model.md) | Value model | Accepted (storage amended by 0023) |
 | [0008](0008-isolation-and-reference-cycles.md) | Isolation between renders and reference cycles | Accepted |
 | [0009](0009-limits-and-capabilities.md) | Resource limits, cancellation and capabilities | Accepted |
 | [0010](0010-host-function-abi.md) | Host-function ABI shared with the standard library | Accepted |
 | [0011](0011-errors-and-diagnostics.md) | Errors and diagnostics | Accepted (amended) |
-| [0012](0012-regex-engine.md) | Regular expressions on the `regex` crate | Accepted |
+| [0012](0012-regex-engine.md) | Regular expressions on the `regex` crate | Accepted (cache amended by 0020) |
 | [0013](0013-dates-times-and-cultures.md) | Dates, times and cultures | Accepted (representation superseded by 0017) |
-| [0014](0014-native-stack-safety.md) | Native stack safety | Accepted |
+| [0014](0014-native-stack-safety.md) | Native stack safety | Accepted (check interval amended by 0020) |
 | [0015](0015-reference-oracle-and-differential-testing.md) | Reference oracle and differential testing | Accepted |
 | [0016](0016-numeric-and-library-choices.md) | Numeric types and supporting library choices | Accepted |
 | [0017](0017-in-house-calendar.md) | In-house calendar: `DateTime` as .NET ticks, no chrono | Accepted |
 | [0018](0018-msrv-1-88.md) | Minimum supported Rust version 1.88 | Accepted |
 | [0019](0019-html-frontend.md) | HTML frontend: attribute directives compiled to the Scribra AST | Accepted (Addendum A accepted; A5 in phase 2) |
+| [0020](0020-interpreter-hot-paths.md) | Interpreter hot paths: object storage, a fixed hash for engine names, sparse stack checks | Accepted |
+| [0021](0021-engine-include-cache.md) | Engine-level cache of compiled included templates | Accepted |
+| [0022](0022-no-bytecode-vm-yet.md) | Keep the tree-walking interpreter; no bytecode VM for now | Accepted |
+| [0023](0023-sealed-collections-and-scope-cache.md) | Sealed collections, render-owned loop variables and a scope cache | Accepted (amends 0007) |
 
 ## Intentional divergences at a glance
 

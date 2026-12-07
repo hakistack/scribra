@@ -68,9 +68,14 @@ pub(crate) fn namespace() -> Object {
             return Ok(value);
         }
         verify_len(ctx, args, utf16_len(text) as u64)?;
-        let encoded = html_encode(text);
-        verify_len(ctx, args, utf16_len(&encoded) as u64)?;
-        Ok(Value::from(encoded))
+        match html_encode(text) {
+            // nothing to encode: the same string, already within the limit
+            std::borrow::Cow::Borrowed(_) => Ok(value),
+            std::borrow::Cow::Owned(encoded) => {
+                verify_len(ctx, args, utf16_len(&encoded) as u64)?;
+                Ok(Value::from(encoded))
+            }
+        }
     });
     ns.add("newline_to_br", &[req("text", Str)], |ctx, args| {
         let value = args.get(0).clone();
