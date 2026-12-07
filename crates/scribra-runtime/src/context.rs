@@ -208,9 +208,7 @@ impl LoopMembers {
 impl LoopStore {
     #[inline]
     fn get(&self, name: &str) -> Option<&Value> {
-        let slot = self.vars.iter().position(|(k, _)| {
-            k.len() == name.len() && k.as_bytes().first() == name.as_bytes().first() && **k == *name
-        })?;
+        let slot = self.vars.iter().position(|(k, _)| crate::value::same_name(k, name))?;
         self.flush_state(slot);
         Some(&self.vars[slot].1)
     }
@@ -231,7 +229,7 @@ impl LoopStore {
 
     /// Sets a variable; `true` when the name is new to this store.
     fn set(&mut self, name: &Arc<str>, value: Value) -> bool {
-        match self.vars.iter_mut().find(|(k, _)| **k == **name) {
+        match self.vars.iter_mut().find(|(k, _)| crate::value::same_name(k, name)) {
             Some((_, slot)) => {
                 *slot = value;
                 false
@@ -267,6 +265,9 @@ struct ScopeCache {
 /// name in a compiled template is one `Arc<str>`; an entry keeps its name
 /// alive, so the address cannot be reused while it is cached).
 const SCOPE_CACHE_SLOTS: usize = 32;
+
+/// Slots of [`Context::member_hint`].
+const MEMBER_HINTS: usize = 64;
 
 /// Writable scope objects a cached lookup may pass (more: not cached).
 const SCOPE_CACHE_ABOVE: usize = 3;
@@ -398,6 +399,9 @@ pub struct Context<'o> {
     /// Bumped when the chain of global scopes changes (see [`ScopeCache`]).
     scope_epoch: u64,
     scope_cache: RefCell<ScopeCache>,
+    /// Member positions last found for each member name of the page (see
+    /// [`Self::member_hint`]).
+    member_hints: [std::cell::Cell<u8>; MEMBER_HINTS],
 
     pub(crate) flow: Flow,
     loops: Vec<LoopFrame>,
@@ -589,6 +593,7 @@ impl<'o> Context<'o> {
             locals: Vec::new(),
             scope_epoch: 0,
             scope_cache: RefCell::new(ScopeCache::default()),
+            member_hints: std::array::from_fn(|_| std::cell::Cell::new(0)),
             flow: Flow::None,
             loops: Vec::new(),
             loop_depth: 0,
@@ -1150,6 +1155,16 @@ impl<'o> Context<'o> {
     /// namespace (`date`), the shared one otherwise.
     pub fn builtin(&self, name: &str) -> Option<Value> {
         self.per_render.as_ref().and_then(|o| o.get(name)).or_else(|| self.env.builtins.get(name))
+    }
+
+    /// Where to look first for member `name` in a small object: the position
+    /// it was found at last time, shared by names whose addresses fall in
+    /// the same slot (a hint only: a wrong one costs one comparison). Names
+    /// of a page are interned, so each member name of the template has one
+    /// slot.
+    #[inline]
+    pub(crate) fn member_hint(&self, name: &str) -> &std::cell::Cell<u8> {
+        &self.member_hints[(name.as_ptr() as usize >> 3) % MEMBER_HINTS]
     }
 
     /// Invalidates the [`ScopeCache`]: a global scope was pushed or popped,

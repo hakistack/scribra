@@ -28,8 +28,8 @@ showed three more costs on every row:
 
 ## Decision
 
-1. **Sealed collections.** `Storage<T>` holds a `OnceLock<T>` beside the
-   `RwLock<T>`. `Value::seal` moves the data of a collection and of every
+1. **Sealed collections.** `Storage<T>` holds a `OnceLock<Box<T>>` beside
+   the `RwLock<T>`. `Value::seal` moves the data of a collection and of every
    collection below it into the `OnceLock`. From then on:
    - reads borrow the sealed data without a lock (`DataRef::Sealed`,
      `Object::sealed_get`, `Array::sealed_items`);
@@ -76,6 +76,14 @@ showed three more costs on every row:
    more than 3 writable objects, or find the name in a writable one, are
    not cached.
 
+7. **Interned names and member hints.** The parser gives each of the
+   first 64 distinct variable and member names of a page one shared
+   `Arc<str>` (a short list searched in order: bounded work, no hashing).
+   Name comparisons check the address before the bytes. A render keeps,
+   per member name (64 slots by address), the position where it found
+   that member last in a small object, and tries it first; a wrong hint
+   costs one comparison.
+
 ## Consequences
 
 Positive:
@@ -87,8 +95,13 @@ Positive:
 - Loops whose body never names `for` write nothing to the state object.
 
 Negative:
-- `Storage` grows by a `OnceLock` and a stamp (232 to 240 bytes per
-  object). Objects are allocated once per collection, not per read.
+- `Storage` grows by a `OnceLock` and a stamp. The sealed data is boxed,
+  so a collection that is never sealed does not reserve room for a second
+  copy: `Storage<ObjectData>` is 144 bytes and `Storage<ArrayData>` 152
+  (240 and 256 with the copy inline). Sealing costs one more allocation
+  per collection. In the ReportForge comparison, converting the model with
+  `Object::sealed` went from about 905 µs to about 800 µs with the box,
+  and the render from about 3.29 ms to 3.21 ms.
 - A sealed collection cannot be changed by the host either. Hosts that
   mutate a model between renders keep using `freeze` (or nothing).
 - The scope cache is a second source of truth for name resolution. Its

@@ -772,6 +772,22 @@ impl Context<'_> {
                 None => self.eval(expr, false),
             },
             ExprKind::Pipe(p) => self.eval_pipe(p, &mut Pipe::new()),
+            ExprKind::Call(call) => self.eval_call(expr, call, &mut Pipe::new()),
+            _ => self.eval(expr, false),
+        }
+    }
+
+    /// [`Self::eval`] of a call argument. Literals and member paths that
+    /// are not functions (`r.Name`) are read in the call's frame; anything
+    /// else, including every expression that can nest, gets its own frame.
+    #[inline]
+    fn eval_arg(&mut self, expr: &Expr) -> Result<Value> {
+        match &expr.kind {
+            ExprKind::Literal(literal) => Ok(literal_to_value(literal)),
+            ExprKind::Member(_) => match self.borrowed_member(expr) {
+                Some(Value::Function(_)) | None => self.eval(expr, false),
+                Some(value) => Ok(value),
+            },
             _ => self.eval(expr, false),
         }
     }
@@ -965,7 +981,17 @@ impl Context<'_> {
     }
 
     fn eval_call<'e>(&mut self, expr: &'e Expr, call: &'e CallExpr, pipe: &mut Pipe<'e>) -> Result<Value> {
-        let target = self.eval(&call.target, true)?;
+        // the usual target, a function's name or path, read in this frame;
+        // what `eval(target, true)` gives for it (functions are not called)
+        let found = match &call.target.kind {
+            ExprKind::Variable(v) => self.with_variable(v, |_, value| value.clone())?,
+            ExprKind::Member(_) => self.borrowed_member(&call.target),
+            _ => None,
+        };
+        let target = match found {
+            Some(value) => value,
+            None => self.eval(&call.target, true)?,
+        };
         if target.is_null() {
             if self.options.relaxed_function_access {
                 return Ok(Value::Null);
@@ -1128,7 +1154,7 @@ impl Context<'_> {
         };
         let names = &mut names[..count];
         names.reverse();
-        self.with_variable(root, |scope, value| walk_members(value, names, scope)).ok().flatten().flatten()
+        self.with_variable(root, |scope, value| walk_members(self, value, names, scope)).ok().flatten().flatten()
     }
 
     /// Reads a named member of any value (`None` when it does not exist).
@@ -1433,7 +1459,7 @@ impl Context<'_> {
                 // The pipe source sees the rest of the pending pipe stack.
                 self.eval_mode(argument, Mode { level: 0, alias: false }, pipe_rest)?
             } else {
-                self.eval(argument, false)?
+                self.eval_arg(argument)?
             };
             let expand = matches!(&argument.kind, ExprKind::Unary(u) if u.op == UnaryOp::ParametersExpand);
             if expand {
@@ -1528,7 +1554,7 @@ impl Context<'_> {
                 // The pipe source sees the rest of the pending pipe stack.
                 self.eval_mode(argument, Mode { level: 0, alias: false }, pipe_rest)?
             } else {
-                self.eval(argument, false)?
+                self.eval_arg(argument)?
             };
             let converted = self.convert_arg(argument.span, value, signature.params[position].kind)?;
             values.push(converted);
@@ -1724,6 +1750,9 @@ impl Context<'_> {
         result
     }
 
+    // kept out of `call_with_values`, so that host calls do not pay for
+    // its frame
+    #[inline(never)]
     fn invoke_script(
         &mut self,
         function: &Function,
@@ -1784,27 +1813,28 @@ impl Context<'_> {
 /// queued behind that lock, so it is left to the general path. `None` when
 /// a step is not an object member that exists, or reaches a function
 /// before the last step.
-fn walk_members(value: &Value, names: &[&str], scope: Option<&Object>) -> Option<Value> {
+fn walk_members(ctx: &Context<'_>, value: &Value, names: &[&str], scope: Option<&Object>) -> Option<Value> {
     let Some((name, rest)) = names.split_first() else {
         return Some(value.clone());
     };
     let Value::Object(object) = value else { return None };
-    let next = match object.sealed_get(name) {
+    let hint = ctx.member_hint(name);
+    let next = match object.sealed_get_hinted(name, hint) {
         Some(member) => member?,
         None if scope.is_some_and(|scope| object.ptr_eq(scope)) => return None,
         None => {
-            let member = object.get(name)?;
+            let member = object.get_hinted(name, hint)?;
             if rest.is_empty() {
                 // already a clone: return it rather than cloning it again
                 return Some(member);
             }
-            return (!matches!(member, Value::Function(_))).then(|| walk_members(&member, rest, scope)).flatten();
+            return (!matches!(member, Value::Function(_))).then(|| walk_members(ctx, &member, rest, scope)).flatten();
         }
     };
     if matches!(next, Value::Function(_)) && !rest.is_empty() {
         return None;
     }
-    walk_members(next, rest, scope)
+    walk_members(ctx, next, rest, scope)
 }
 
 fn has_null_conditional(expr: &Expr) -> bool {

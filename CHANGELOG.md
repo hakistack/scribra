@@ -153,7 +153,9 @@ All notable changes to this project are documented here. The format follows
   the `for`/`while`/`tablerow` state live in render-owned storage, the
   state is written only once a template reads it, a per-render cache
   remembers builtin and global names, and positional host calls, pipes
-  into member functions and escape markers take shorter paths.
+  into member functions and escape markers take shorter paths. The parser
+  shares one string per variable or member name of a page, and member
+  reads try the position where the member was found last.
 
 - `Range` is opaque: build it with `Range::new` or `Range::from_bigint`;
   `get` and `iter` yield `Value`s; `count` gives the exact length.

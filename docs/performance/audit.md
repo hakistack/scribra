@@ -69,17 +69,17 @@ request now fails with an error instead of aborting the process, and
 | 14 | `string.rs`, `html.rs` | `strip`/`lstrip`/`rstrip` and `html.escape` always allocate a new string | return the input value when unchanged |
 | 15 | `regex.rs` | the cache key allocates even on a hit; the whole cache is cleared when full | two-level map with borrowed lookups; one entry evicted at a time |
 | 16 | `scribra/src/lib.rs` | `render_value` starts from an empty `String`; `render_to_writer` writes unbuffered | capacity from the template's static text (capped at 64 KiB); 8 KiB `BufWriter`; new `Template::render_into` reuses a buffer |
-| 17 | `context.rs:239-250` | `Context::new` shallow-copies the whole builtins map to install the per-render `date` namespace | not changed, see `remaining-opportunities.md` |
-| 18 | `context.rs:186` | the include cache lives for one render: every render reloads and reparses its includes | not changed, see ADR 0020 |
+| 17 | `context.rs:239-250` | `Context::new` shallow-copies the whole builtins map to install the per-render `date` namespace | done later: a small per-render overlay for `date` over the shared, sealed builtins (ADR 0023) |
+| 18 | `context.rs:186` | the include cache lives for one render: every render reloads and reparses its includes | engine-level cache of compiled includes for immutable loaders (ADR 0021) |
 
 ## P2 / P3: structural
 
 | Item | Observation | Decision |
 | --- | --- | --- |
-| Lock-free reads of frozen collections | model arrays and objects sit behind `RwLock`, and every read takes it; with the shared `Arc` refcounts this limits scaling past 2–4 threads (`concurrency-analysis.md`) | deferred, needs an ADR amending 0007 |
+| Lock-free reads of frozen collections | model arrays and objects sit behind `RwLock`, and every read takes it; with the shared `Arc` refcounts this limits scaling past 2–4 threads (`concurrency-analysis.md`) | done later: sealed collections read without locks (ADR 0023, amends 0007) |
 | Variable slots | name lookup walks the scope stack with hashing | deferred: Scriban's dynamic scoping (`with`, `include`, `capture`, global assignment from functions) makes static slots semantically risky |
 | Interning, constant folding, raw-text merging | per-page name interning and folding of literal-only expressions | deferred: no profile shows them as dominant after P1 |
-| Bytecode VM | the interpreter's cost is spread over value handling, not dispatch | ADR 0021: deferred |
+| Bytecode VM | the interpreter's cost is spread over value handling, not dispatch | ADR 0022: deferred |
 | Release profiles | no `lto`, `codegen-units` at default | measured in `dependency-analysis.md` |
 
 ## Dependencies and build

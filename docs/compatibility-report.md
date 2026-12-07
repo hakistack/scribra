@@ -42,11 +42,11 @@ Examples using `math.uuid` and `math.random` are excluded (random output).
 | Group | Cases | Identical to Scriban | Rate |
 |---|---:|---:|---:|
 | builtin functions | 12876 | 12775 | 99.22% |
-| curated | 163 | 162 | 99.39% |
+| curated | 168 | 167 | 99.40% |
 | generated binary operators | 7220 | 7128 | 98.73% |
 | generated precedence | 600 | 600 | 100.00% |
 | generated unary operators | 57 | 57 | 100.00% |
-| **Total** | 20916 | 20722 | 99.07% |
+| **Total** | 20921 | 20727 | 99.07% |
 
 Documented intentional divergences (`known-divergences.toml`):
 

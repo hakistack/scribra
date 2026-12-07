@@ -48,12 +48,26 @@ fn same_or(value: &Value, text: &str, result: &str) -> Value {
     if result.len() == text.len() { value.clone() } else { Value::from(result) }
 }
 
-fn upper(text: &str) -> String {
-    // ASCII maps byte to byte: no Unicode tables, one allocation
-    if text.is_ascii() {
-        return text.to_ascii_uppercase();
+/// `upcase`/`downcase` of `value`: the value itself when the text does
+/// not change; ASCII text is mapped in place in the one new allocation
+/// (no intermediate `String`).
+fn change_case(value: Value, map: fn(char) -> char, upper_case: bool) -> Value {
+    let Value::String(text) = &value else { return value };
+    if !text.chars().any(|c| map(c) != c) {
+        return value;
     }
-    text.chars().map(upper_char).collect()
+    if text.is_ascii() {
+        let mut out: std::sync::Arc<str> = std::sync::Arc::from(&**text);
+        if let Some(bytes) = std::sync::Arc::get_mut(&mut out) {
+            if upper_case {
+                bytes.make_ascii_uppercase()
+            } else {
+                bytes.make_ascii_lowercase()
+            }
+            return Value::String(out);
+        }
+    }
+    Value::from(text.chars().map(map).collect::<String>())
 }
 
 fn lower(text: &str) -> String {
@@ -389,12 +403,8 @@ pub(crate) fn namespace() -> scribra_runtime::Object {
         Ok(Value::Bool(str_or_empty(args.get(0)).chars().all(char::is_whitespace)))
     });
     ns.add("downcase", &[req("text", Str)], |_, args| {
-        Ok(match opt_str(args.get(0)) {
-            // Unchanged text keeps its allocation.
-            Some(t) if !t.chars().any(|c| lower_char(c) != c) => args.get(0).clone(),
-            Some(t) => Value::from(lower(t)),
-            None => Value::Null,
-        })
+        // Unchanged text keeps its allocation.
+        Ok(change_case(args.take(0), lower_char, false))
     });
     ns.add("ends_with", &[req("text", Str), req("value", Str)], |_, args| {
         let (t, v) = (str_or_empty(args.get(0)), str_or_empty(args.get(1)));
@@ -593,13 +603,7 @@ pub(crate) fn namespace() -> scribra_runtime::Object {
         out.push_str(ellipsis);
         Ok(Value::from(out))
     });
-    ns.add("upcase", &[req("text", Str)], |_, args| {
-        Ok(match opt_str(args.get(0)) {
-            Some(t) if !t.chars().any(|c| upper_char(c) != c) => args.get(0).clone(),
-            Some(t) => Value::from(upper(t)),
-            None => Value::Null,
-        })
-    });
+    ns.add("upcase", &[req("text", Str)], |_, args| Ok(change_case(args.take(0), upper_char, true)));
     ns.add("md5", &[req("text", Str)], |_, args| Ok(Value::from(hash::<Md5>(str_or_empty(args.get(0))))));
     ns.add("sha1", &[req("text", Str)], |_, args| Ok(Value::from(hash::<Sha1>(str_or_empty(args.get(0))))));
     ns.add("sha256", &[req("text", Str)], |_, args| Ok(Value::from(hash::<Sha256>(str_or_empty(args.get(0))))));

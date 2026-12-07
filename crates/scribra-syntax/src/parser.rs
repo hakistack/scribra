@@ -57,6 +57,9 @@ pub struct ParserOptions {
     pub max_source_len: usize,
 }
 
+/// Distinct names per page that share one string (`Parser::name`).
+const INTERNED_NAMES: usize = 64;
+
 /// Largest source representable with 32-bit spans (4 GiB - 1).
 pub const MAX_SOURCE_LEN: usize = u32::MAX as usize;
 
@@ -397,6 +400,9 @@ struct Parser<'a> {
     stack_base: usize,
     /// Parsing a sub-range: the end of input is a position in the file.
     ranged: bool,
+    /// Shared strings for the first [`INTERNED_NAMES`] distinct names of
+    /// the page (see [`Self::name`]).
+    names: Vec<Arc<str>>,
 }
 
 impl<'a> Parser<'a> {
@@ -446,6 +452,7 @@ impl<'a> Parser<'a> {
             interpolated_quotes: Vec::new(),
             stack_base: crate::stack::marker(),
             ranged,
+            names: Vec::new(),
         };
         parser.next_token();
         parser
@@ -2080,7 +2087,31 @@ impl<'a> Parser<'a> {
                 self.log(loc, message, false);
             }
         }
+        let name = self.name(name);
         Ok(Expr::new(ExprKind::Variable(Variable::new(name, scope, span)), span))
+    }
+
+    /// The page's shared string for a variable or member name: every use of
+    /// one name points to one allocation, so the interpreter can compare
+    /// names by address before comparing their bytes (a loop variable and
+    /// its reads, a member written and read back).
+    ///
+    /// A short list searched in order, without hashing: bounded work per
+    /// name whatever the source holds, and nothing allocated for a page
+    /// without names. Names past the first [`INTERNED_NAMES`] get their own
+    /// string, which is only slower to compare.
+    fn name(&mut self, name: &str) -> Arc<str> {
+        let bytes = name.as_bytes();
+        if let Some(shared) =
+            self.names.iter().find(|n| n.len() == bytes.len() && n.as_bytes().first() == bytes.first() && ***n == *name)
+        {
+            return Arc::clone(shared);
+        }
+        let shared: Arc<str> = Arc::from(name);
+        if self.names.len() < INTERNED_NAMES {
+            self.names.push(Arc::clone(&shared));
+        }
+        shared
     }
 
     fn parse_unary(&mut self) -> PResult<Expr> {

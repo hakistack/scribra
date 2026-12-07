@@ -523,6 +523,34 @@ fn builtin_overlay_is_per_render() {
     assert_eq!(render("{{ date.now.year > 2000 }}"), "true");
 }
 
+/// Member reads remember where a name was found last (rows usually share
+/// one layout); rows with other layouts, missing members and more names
+/// than the parser interns must read the same values.
+#[test]
+fn member_reads_with_mixed_layouts_and_many_names() {
+    let rows = Value::from(vec![
+        context! { a: 1, b: 2, c: 3 },
+        context! { c: 30, b: 20, a: 10 },
+        context! { b: 200 },
+        context! { a: 1000, b: 2000, c: 3000 },
+    ]);
+    let template = Template::parse("{{ for r in rows }}{{ r.a ?? '-' }},{{ r.b }},{{ r.c ?? '-' }};{{ end }}").unwrap();
+    for model in [context! { rows: rows.clone() }, {
+        let sealed = context! { rows: rows };
+        sealed.seal();
+        sealed
+    }] {
+        assert_eq!(template.render_value(&model).unwrap(), "1,2,3;10,20,30;-,200,-;1000,2000,3000;");
+    }
+    // more distinct names than the parser shares, then the first ones again
+    let names: Vec<String> = (0..100).map(|i| format!("v{i}")).collect();
+    let source = format!(
+        "{}{{{{ v0 }}}}{{{{ v99 }}}}{{{{ for v0 in [7] }}}}{{{{ v0 }}}}{{{{ end }}}}",
+        names.iter().map(|n| format!("{{{{ {n} = '{n}' }}}}")).collect::<String>()
+    );
+    assert_eq!(Template::parse(&source).unwrap().render(&context! {}).unwrap(), "v0v997");
+}
+
 mod include_cache {
     use super::*;
     use scribra::{FileSystemLoader, IncludeRequest, TemplateLoader};

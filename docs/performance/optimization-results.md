@@ -192,6 +192,19 @@ render alone:
 | `enter_native`/`enter_recursive` split the same way | 2,727 µs | 2,660 µs |
 | Innermost loop store looked up first | ~2,624 µs | ~2,599 µs |
 | Escape markers without indent work when there is no indent | 2,728 µs | 2,589 µs (noisier run) |
+| Names interned per page, compared by address first (with call-path changes made in parallel by another session) | 2,639–2,651 µs | 2,442–2,461 µs |
+| Member position hints for small objects | 2,442–2,461 µs | 2,357–2,359 µs |
+
+Name interning alone, criterion against the same tree without it: render
+1–11% faster on 33 of 36 render workloads (`real/report_1k` −9.8%,
+`real/include_heavy` −8.4%, `real/html_page_100` −7.6%), compile between
+−10.5% (`large_100kb`) and +3.1%. A first version with a `HashSet` made
+compilation 12–20% slower and was replaced by a bounded list of 64 names.
+Member hints: `control/member_access_10k` −4.9%, `real/report_*` −1 to −2%.
+
+After these steps the ReportForge comparison measured 3.29–3.59 ms for
+Scribra against 4.60–4.89 ms for MiniJinja (5 runs under heavy system
+load, load average 19–30).
 
 Rows are sequential steps, each measured against the build just before it
 in the same session; absolute values moved with system load between

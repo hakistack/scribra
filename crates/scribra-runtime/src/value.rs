@@ -405,7 +405,9 @@ fn write<T>(lock: &RwLock<T>) -> RwLockWriteGuard<'_, T> {
 /// placeholder: changes that respect read-only flags fail, and the few
 /// host-setup changes that ignore them do nothing.
 pub(crate) struct Storage<T> {
-    sealed: OnceLock<T>,
+    /// Boxed so that the many collections never sealed do not reserve
+    /// room for a second copy of their data.
+    sealed: OnceLock<Box<T>>,
     live: RwLock<T>,
     /// Changes whenever an object gains or loses a member (with its
     /// `version`, under the write lock), and can be read without the lock:
@@ -447,17 +449,17 @@ impl<T> Storage<T> {
     /// and `placeholder` (marked like the one [`Self::seal`] leaves) stays
     /// behind it.
     fn new_sealed(data: T, placeholder: T) -> Self {
-        Self { sealed: OnceLock::from(data), live: RwLock::new(placeholder), stamp: AtomicU64::new(0) }
+        Self { sealed: OnceLock::from(Box::new(data)), live: RwLock::new(placeholder), stamp: AtomicU64::new(0) }
     }
 
     #[inline]
     fn read(&self) -> DataRef<'_, T> {
         if let Some(data) = self.sealed.get() {
-            return DataRef::Sealed(data);
+            return DataRef::Sealed(&**data);
         }
         let guard = read(&self.live);
         match self.sealed.get() {
-            Some(data) => DataRef::Sealed(data),
+            Some(data) => DataRef::Sealed(&**data),
             None => DataRef::Live(guard),
         }
     }
@@ -475,7 +477,7 @@ impl<T> Storage<T> {
 
     #[inline]
     fn sealed(&self) -> Option<&T> {
-        self.sealed.get()
+        self.sealed.get().map(|data| &**data)
     }
 
     fn is_sealed(&self) -> bool {
@@ -498,7 +500,7 @@ impl<T: Default> Storage<T> {
         mark(&mut data);
         mark(&mut live);
         // the write lock is held: nobody else can be sealing
-        let _ = self.sealed.set(data);
+        let _ = self.sealed.set(Box::new(data));
         true
     }
 }
@@ -803,11 +805,13 @@ struct Slot {
 /// most objects are small (rows, `for`, scopes). Bigger ones use a map.
 const SMALL_OBJECT: usize = 8;
 
-/// Whether two member names are equal: length and first byte first, so
-/// most different names never reach `memcmp`.
+/// Whether two member names are equal: the address first (names from one
+/// compiled page share their allocation, see the parser's `name`), then
+/// length and first byte, so most different names never reach `memcmp`.
 #[inline]
-fn same_name(a: &str, b: &str) -> bool {
-    a.len() == b.len() && a.as_bytes().first() == b.as_bytes().first() && a == b
+pub(crate) fn same_name(a: &str, b: &str) -> bool {
+    a.len() == b.len()
+        && (std::ptr::eq(a.as_ptr(), b.as_ptr()) || (a.as_bytes().first() == b.as_bytes().first() && a == b))
 }
 
 /// The member map of a big object. Its hasher is chosen per map: seeded
@@ -1040,6 +1044,26 @@ impl Members {
         }
     }
 
+    /// [`Self::get`], trying the position in `hint` first and leaving there
+    /// the position found: objects read in a loop (rows) usually have the
+    /// same members in the same order. A wrong hint costs one comparison.
+    #[inline]
+    fn get_hinted(&self, key: &str, hint: &std::cell::Cell<u8>) -> Option<&Slot> {
+        match self {
+            Members::Small(v) => {
+                if let Some((name, slot)) = v.get(usize::from(hint.get()))
+                    && same_name(name, key)
+                {
+                    return Some(slot);
+                }
+                let i = Self::position(v, key)?;
+                hint.set(i as u8);
+                Some(&v[i].1)
+            }
+            Members::Large(m) => m.get(key),
+        }
+    }
+
     fn get_mut(&mut self, key: &str) -> Option<&mut Slot> {
         match self {
             Members::Small(v) => Self::position(v, key).map(|i| &mut v[i].1),
@@ -1201,6 +1225,18 @@ impl Object {
     /// Gets a member.
     pub fn get(&self, key: &str) -> Option<Value> {
         self.0.read().map.get(key).map(|s| s.value.clone())
+    }
+
+    /// [`Self::get`] with a position hint (see `Members::get_hinted`).
+    #[inline]
+    pub(crate) fn get_hinted(&self, key: &str, hint: &std::cell::Cell<u8>) -> Option<Value> {
+        self.0.read().map.get_hinted(key, hint).map(|s| s.value.clone())
+    }
+
+    /// [`Self::sealed_get`] with a position hint (see `Members::get_hinted`).
+    #[inline]
+    pub(crate) fn sealed_get_hinted(&self, key: &str, hint: &std::cell::Cell<u8>) -> Option<Option<&Value>> {
+        self.0.sealed().map(|d| d.map.get_hinted(key, hint).map(|slot| &slot.value))
     }
 
     /// Runs `f` with a borrowed member (`None` when missing), without
