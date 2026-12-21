@@ -5,8 +5,8 @@
 /fuzz/coverage
 
 # .NET oracle build output
-bin/
-obj/
+/tools/scriban-oracle/bin/
+/tools/scriban-oracle/obj/
 
 # Local tooling
 *.swp

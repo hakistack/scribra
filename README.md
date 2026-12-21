@@ -128,8 +128,7 @@ fn main() -> scribra::Result<()> {
 ```
 
 There are more examples in [`crates/scribra/examples`](crates/scribra/examples):
-`basic`, `serde`, `engine`, `expression`, `script`, `host_function` and
-`render`. To run one:
+`basic`, `serde`, `engine`, `expression`, `script` and `host_function`. To run one:
 
 ```sh
 cargo run -p scribra --example basic

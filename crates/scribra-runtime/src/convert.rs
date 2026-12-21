@@ -38,7 +38,7 @@ pub fn round_half_even(value: f64) -> f64 {
 /// truncates them to the 53-bit mantissa (no rounding), so values above
 /// 2^53 can differ by one unit in the last place from a correctly rounded
 /// conversion.
-pub fn bigint_to_f64(value: &num_bigint::BigInt) -> f64 {
+pub fn bigint_to_f64(value: &BigInt) -> f64 {
     use num_traits::{Signed, ToPrimitive};
     let bits = value.bits();
     if bits <= 53 {

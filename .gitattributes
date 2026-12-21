@@ -1,0 +1,4 @@
+# Normalize to LF everywhere: compatibility fixtures are compared byte for byte,
+# and a CRLF checkout on Windows breaks them.
+* text=auto eol=lf
+*.png binary
