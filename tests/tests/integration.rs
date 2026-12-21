@@ -821,3 +821,63 @@ mod host_data {
         assert_eq!(root.keys().iter().map(|k| k.to_string()).collect::<Vec<_>>(), ["title", "rows", "meta"]);
     }
 }
+
+/// `auto_escape` (ADR 0028): text templates encode what `{{ }}` writes.
+mod auto_escape {
+    use scribra::{Capabilities, Engine, ErrorKind, context};
+
+    fn run(engine: &Engine, source: &str) -> String {
+        let model = context! { name: "<b>Ana & Co</b>", n: 3, xs: ["<i>", "x"], quote: "\"it's\"" };
+        engine.compile(source).expect("compile").render(&model).expect("render")
+    }
+
+    #[test]
+    fn values_are_encoded_and_text_is_not() {
+        let engine = Engine::builder().auto_escape(true).build();
+        assert_eq!(run(&engine, "<p>{{ name }}</p>"), "<p>&lt;b&gt;Ana &amp; Co&lt;/b&gt;</p>");
+        assert_eq!(run(&engine, "{{ quote }}"), "&quot;it&#39;s&quot;");
+        assert_eq!(run(&engine, "{{ n + 1 }}|{{ n > 2 }}"), "4|true");
+        assert_eq!(run(&engine, "{{ for x in xs }}[{{ x }}]{{ end }}"), "[&lt;i&gt;][x]");
+        assert_eq!(run(&engine, "{{ name | string.upcase }}"), "&lt;B&gt;ANA &amp; CO&lt;/B&gt;");
+        assert_eq!(run(&engine, "{{ xs }}"), "[&quot;&lt;i&gt;&quot;, &quot;x&quot;]");
+        // a template function's body writes through the same statements
+        assert_eq!(
+            run(&engine, "{{ func cell; }}<td>{{ $0 }}</td>{{ end }}{{ cell name }}"),
+            "<td>&lt;b&gt;Ana &amp; Co&lt;/b&gt;</td>"
+        );
+        // assignments write nothing
+        assert_eq!(run(&engine, "{{ y = name }}{{ y }}"), "&lt;b&gt;Ana &amp; Co&lt;/b&gt;");
+    }
+
+    #[test]
+    fn markup_functions_are_written_as_is() {
+        let engine = Engine::builder()
+            .auto_escape(true)
+            .function("section", |id: String| format!("<!--s:{id}-->"))
+            .markup_function("section")
+            .build();
+        assert_eq!(run(&engine, "{{ section 'a' }}"), "<!--s:a-->");
+        assert_eq!(run(&engine, "{{ section('a') }}"), "<!--s:a-->");
+        // encoded once, not twice
+        assert_eq!(run(&engine, "{{ name | html.escape }}"), "&lt;b&gt;Ana &amp; Co&lt;/b&gt;");
+        // only the last call counts: markup piped on is encoded again
+        assert_eq!(run(&engine, "{{ section 'a' | string.upcase }}"), "&lt;!--S:A--&gt;");
+    }
+
+    #[test]
+    fn html_raw_needs_the_capability() {
+        let closed = Engine::builder().auto_escape(true).build();
+        let err = closed.compile("{{ name | html.raw }}").expect("compile").render(&context! { name: "<b>" });
+        assert_eq!(err.expect_err("denied").kind(), ErrorKind::Permission);
+        let open = Engine::builder()
+            .auto_escape(true)
+            .capabilities(Capabilities { raw_html: true, ..Capabilities::default() })
+            .build();
+        assert_eq!(run(&open, "{{ name | html.raw }}"), "<b>Ana & Co</b>");
+    }
+
+    #[test]
+    fn off_by_default() {
+        assert_eq!(run(&Engine::new(), "{{ name }}"), "<b>Ana & Co</b>");
+    }
+}

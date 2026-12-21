@@ -47,7 +47,9 @@ def latency(label):
     rows, conc = {}, {}
     for line in open(f"{S}/latency-{label}.txt"):
         p = line.split()
-        if len(p) >= 10 and "/" in p[0] and p[1].isdigit():
+        if len(p) >= 12 and "/" in p[0] and p[1].isdigit():
+            rows[p[0]] = (secs(p[4], p[5]), secs(p[6], p[7]), secs(p[8], p[9]))
+        elif len(p) >= 10 and "/" in p[0] and p[1].isdigit():
             rows[p[0]] = (secs(p[2], p[3]), secs(p[4], p[5]), secs(p[6], p[7]))
         elif len(p) >= 10 and p[1].isdigit() and p[3].endswith("x"):
             conc[(p[0], int(p[1]))] = (float(p[2]), p[3], secs(p[4], p[5]), secs(p[8], p[9]))

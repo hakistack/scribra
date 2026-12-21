@@ -4,8 +4,8 @@ use std::cmp::Ordering;
 
 use num_bigint::BigInt;
 use scribra_runtime::{
-    Args, Array, Context, Function, Object, ParamInfo, ParamKind, Result, RuntimeError, Signature, Span, Value,
-    VarParams,
+    Args, Array, Context, Effects, Function, Object, ParamInfo, ParamKind, Result, RuntimeError, Signature, Span,
+    Value, VarParams,
 };
 
 /// A parameter declaration: name, kind, optional default and whether
@@ -70,7 +70,10 @@ impl Ns {
         f: impl Fn(&mut Context<'_>, &mut Args) -> Result<Value> + Send + Sync + 'static,
     ) {
         let full = format!("{}.{name}", self.prefix);
-        self.insert(name, Function::host(full, Self::signature(params, VarParams::None), f));
+        self.insert(
+            name,
+            Function::host(full, Self::signature(params, VarParams::None), f).with_effects(Effects::Pure),
+        );
     }
 
     /// Adds a function whose last parameter collects extra arguments.
@@ -81,7 +84,10 @@ impl Ns {
         f: impl Fn(&mut Context<'_>, &mut Args) -> Result<Value> + Send + Sync + 'static,
     ) {
         let full = format!("{}.{name}", self.prefix);
-        self.insert(name, Function::host(full, Self::signature(params, VarParams::LastParameter), f));
+        self.insert(
+            name,
+            Function::host(full, Self::signature(params, VarParams::LastParameter), f).with_effects(Effects::Pure),
+        );
     }
 
     /// Adds a constant member (read-only when `readonly`).

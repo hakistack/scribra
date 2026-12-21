@@ -67,8 +67,51 @@ All notable changes to this project are documented here. The format follows
   it per render: member reads and `for` loops ask the host for the member or
   item alone; any other use converts that node once into a sealed
   collection. Host collections are sealed.
+- Asynchronous rendering (ADR 0027, feature `async`, no new dependency):
+  - `Template::render_async`/`render_value_async`,
+    `Script::evaluate_async`/`evaluate_value_async`/`evaluate_as_async`/
+    `run_value_async` and the `evaluate_*_async` methods of `Expression`
+    return a `RenderTask`, a `Send` future that works with any executor;
+    dropping it cancels the render;
+  - the render runs inside the task's `poll`, on the caller's thread, with
+    no thread handoff and no threads at all (it works on
+    `wasm32-unknown-unknown`); a pending host future stops the pass, and the
+    render runs again from the start with every answer recorded, impure
+    calls exactly once;
+  - concurrency within a render: after a pending future the pass goes on
+    speculatively and starts calls to pure functions at once
+    (`EngineBuilder::pure_async_function`, `pure_function`, `Effects`,
+    `Function::with_effects`); identical pure calls share one answer;
+  - asynchronous host functions: `EngineBuilder::async_function` (typed
+    closures returning a future, `IntoAsyncFunction`),
+    `EngineBuilder::raw_async_function`, `EngineBuilder::function_value` and
+    `Function::host_async`;
+  - asynchronous loaders: `AsyncTemplateLoader` and
+    `EngineBuilder::async_loader`;
+  - `scribra_runtime::task` (`RenderTask`, `AsyncRun`, `BoxFuture`) and
+    `Context::set_async`, `Context::is_async` and `Context::render_seed`;
+  - renders that stop on many impure calls finish on a worker thread after
+    8 passes (the bridge of ADR 0025, now internal);
+  - the example `async`.
+- Compiled templates by name and cache policies (ADR 0026):
+  `Engine::get_template`, `Engine::get_template_async`,
+  `Engine::invalidate_template`, `IncludeCache::remove`, `CachePolicy`,
+  `TemplateLoader::cache_policy`, `TemplateLoader::fingerprint` and
+  `FileSystemLoader::cache_policy`.
+- Auto-escape for text templates (ADR 0028): `EngineBuilder::auto_escape`,
+  `EngineBuilder::markup_function`, `Options::auto_escape`,
+  `Options::markup_functions` and the `html.raw` builtin (only in engines
+  with `auto_escape`; needs the `raw_html` capability).
+- `[package.metadata.docs.rs] all-features = true` for `scribra`.
+- `.gitattributes` keeps LF line endings on every platform (the
+  compatibility fixtures are compared byte for byte).
 
 ### Fixed
+
+- `.gitignore` no longer ignores `tests/src/bin` and `benchmarks/src/bin`
+  (`differential-golden`, `compat-report` and the benchmark tools were
+  missing from the repository, which broke the `Compatibility` workflow).
+- The README no longer lists a `render` example that does not exist.
 
 - Robustness fixes found by the 2026-12 audit (`docs/performance/audit.md`),
   each with a regression test in `tests/tests/security.rs`:
@@ -121,6 +164,13 @@ All notable changes to this project are documented here. The format follows
   the number of skipped fixtures, so skips are no longer silent.
 
 ### Changed
+
+- Every loader now gets the engine's compiled-template cache, kept current
+  by its `CachePolicy` (ADR 0026): `Content` (the default: reload, reuse the
+  parse when the text is unchanged), `Fingerprint` or `Immutable`.
+  `FileSystemLoader` validates by modification time and size by default.
+  Output is unchanged.
+- `Environment` has a new `async_loader` field.
 
 - `scribra_runtime::escape::html_encode` returns `Cow<'_, str>`,
   borrowing the input when there is nothing to escape. Callers that need

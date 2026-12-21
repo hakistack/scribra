@@ -24,61 +24,134 @@ fn culture_arg(args: &Args, value: &Value) -> Result<&'static Culture> {
     }
 }
 
-/// The strftime-like conversions of the reference engine.
-fn strftime_part(date: DateTime, c: char, culture: &'static Culture) -> Option<String> {
+/// Appends the strftime-like conversion of `c` directly into `out` (zero
+/// intermediate `String` allocations for common specifiers). Returns `false`
+/// if `c` is not a recognized specifier.
+fn push_strftime_part(out: &mut String, date: DateTime, c: char, culture: &'static Culture) -> bool {
+    use std::fmt::Write as _;
     let d = date;
-    let dotnet = |f: &str| datefmt::format(date, f, culture).unwrap_or_default();
-    Some(match c {
-        'a' => dotnet("ddd"),
-        'A' => dotnet("dddd"),
-        'b' | 'h' => dotnet("MMM"),
-        'B' => dotnet("MMMM"),
-        'c' => dotnet("ddd MMM dd HH:mm:ss yyyy"),
-        'C' => format!("{:02}", d.year() / 100),
-        'd' => dotnet("dd"),
-        'D' => dotnet("MM/dd/yy"),
-        'e' => format!("{:>2}", dotnet("%d")),
-        'F' => dotnet("yyyy-MM-dd"),
-        'H' => dotnet("HH"),
-        'I' => dotnet("hh"),
-        'j' => format!("{:03}", d.day_of_year()),
-        'k' => format!("{:>2}", dotnet("%H")),
-        'l' => format!("{:>2}", dotnet("%h")),
-        'L' => dotnet("fff"),
-        'm' => dotnet("MM"),
-        'M' => dotnet("mm"),
-        'n' => "\n".to_string(),
-        'N' => dotnet("fffffff00"),
-        'p' => dotnet("tt"),
-        'P' => dotnet("tt").to_lowercase(),
-        'r' => dotnet("hh:mm:ss tt"),
-        'R' => dotnet("HH:mm"),
-        's' => d.unix_nanos().div_euclid(1_000_000_000).to_string(),
-        'S' => dotnet("ss"),
-        't' => "\t".to_string(),
-        'T' => dotnet("HH:mm:ss"),
+    let push_2 = |out: &mut String, v: u32| {
+        out.push(char::from(b'0' + (v / 10) as u8));
+        out.push(char::from(b'0' + (v % 10) as u8));
+    };
+    let push_4 = |out: &mut String, v: i32| {
+        let _ = write!(out, "{v:04}");
+    };
+    let dotnet = |out: &mut String, f: &str| {
+        if let Ok(s) = datefmt::format(date, f, culture) {
+            out.push_str(&s);
+        }
+    };
+    match c {
+        'a' => out.push_str(culture.abbr_days[d.day_of_week() as usize]),
+        'A' => out.push_str(culture.days[d.day_of_week() as usize]),
+        'b' | 'h' => out.push_str(culture.abbr_months[(d.month() - 1) as usize]),
+        'B' => out.push_str(culture.months[(d.month() - 1) as usize]),
+        'c' => dotnet(out, "ddd MMM dd HH:mm:ss yyyy"),
+        'C' => push_2(out, (d.year() / 100) as u32),
+        'd' => push_2(out, d.day()),
+        'D' => {
+            let sep = if culture.short_date.contains('.') { "." } else { "/" };
+            push_2(out, d.month());
+            out.push_str(sep);
+            push_2(out, d.day());
+            out.push_str(sep);
+            push_2(out, (d.year() % 100) as u32);
+        }
+        'e' => {
+            let _ = write!(out, "{:>2}", d.day());
+        }
+        'F' => {
+            push_4(out, d.year());
+            out.push('-');
+            push_2(out, d.month());
+            out.push('-');
+            push_2(out, d.day());
+        }
+        'H' => push_2(out, d.hour()),
+        'I' => {
+            let h = d.hour() % 12;
+            push_2(out, if h == 0 { 12 } else { h });
+        }
+        'j' => {
+            let _ = write!(out, "{:03}", d.day_of_year());
+        }
+        'k' => {
+            let _ = write!(out, "{:>2}", d.hour());
+        }
+        'l' => {
+            let h = d.hour() % 12;
+            let _ = write!(out, "{:>2}", if h == 0 { 12 } else { h });
+        }
+        'L' => {
+            let _ = write!(out, "{:03}", d.millisecond());
+        }
+        'm' => push_2(out, d.month()),
+        'M' => push_2(out, d.minute()),
+        'n' => out.push('\n'),
+        'N' => dotnet(out, "fffffff00"),
+        'p' => out.push_str(if d.hour() < 12 { culture.am } else { culture.pm }),
+        'P' => {
+            let s = if d.hour() < 12 { culture.am } else { culture.pm };
+            for ch in s.chars() {
+                for low in ch.to_lowercase() {
+                    out.push(low);
+                }
+            }
+        }
+        'r' => dotnet(out, "hh:mm:ss tt"),
+        'R' => {
+            push_2(out, d.hour());
+            out.push(':');
+            push_2(out, d.minute());
+        }
+        's' => {
+            let _ = write!(out, "{}", d.unix_nanos().div_euclid(1_000_000_000));
+        }
+        'S' => push_2(out, d.second()),
+        't' => out.push('\t'),
+        'T' => {
+            push_2(out, d.hour());
+            out.push(':');
+            push_2(out, d.minute());
+            out.push(':');
+            push_2(out, d.second());
+        }
         'u' => {
             let w = d.day_of_week();
-            (if w == 0 { 7 } else { w }).to_string()
+            let _ = write!(out, "{}", if w == 0 { 7 } else { w });
         }
-        'U' => format!("{:02}", datefmt::week_of_year(d.date(), 0, false)),
-        'v' => format!(
-            "{:>2}-{}-{:04}",
-            d.day(),
-            datefmt::format(date, "MMM", &culture::INVARIANT).unwrap_or_default().to_uppercase(),
-            d.year()
-        ),
-        'V' => format!("{:02}", datefmt::week_of_year(d.date(), 1, true)),
-        'W' => format!("{:02}", datefmt::week_of_year(d.date(), 1, false)),
-        'w' => d.day_of_week().to_string(),
-        'x' => dotnet("d"),
-        'X' => dotnet("T"),
-        'y' => dotnet("yy"),
-        'Y' => dotnet("yyyy"),
-        'Z' => dotnet("zzz"),
-        '%' => "%".to_string(),
-        _ => return None,
-    })
+        'U' => {
+            let _ = write!(out, "{:02}", datefmt::week_of_year(d.date(), 0, false));
+        }
+        'v' => {
+            let abbr = culture::INVARIANT.abbr_months[(d.month() - 1) as usize];
+            let _ = write!(out, "{:>2}-", d.day());
+            for ch in abbr.chars() {
+                for up in ch.to_uppercase() {
+                    out.push(up);
+                }
+            }
+            let _ = write!(out, "-{:04}", d.year());
+        }
+        'V' => {
+            let _ = write!(out, "{:02}", datefmt::week_of_year(d.date(), 1, true));
+        }
+        'W' => {
+            let _ = write!(out, "{:02}", datefmt::week_of_year(d.date(), 1, false));
+        }
+        'w' => {
+            let _ = write!(out, "{}", d.day_of_week());
+        }
+        'x' => dotnet(out, "d"),
+        'X' => dotnet(out, "T"),
+        'y' => push_2(out, (d.year() % 100) as u32),
+        'Y' => push_4(out, d.year()),
+        'Z' => out.push_str("+00:00"),
+        '%' => out.push('%'),
+        _ => return false,
+    }
+    true
 }
 
 /// The .NET pattern of a strftime conversion usable for parsing.
@@ -125,8 +198,7 @@ pub(crate) fn strftime(
     culture: &'static Culture,
 ) -> Result<String> {
     let mut culture = culture;
-    let mut out = String::new();
-    let chars: Vec<char> = pattern.chars().collect();
+    let mut out = String::with_capacity(pattern.len().saturating_add(16));
     let limit = ctx.limits.limit_to_string as u64;
     let check = |len: usize| -> Result<()> {
         if limit > 0
@@ -139,23 +211,18 @@ pub(crate) fn strftime(
     };
     // UTF-16 length of `out[..counted]` (checking stays linear)
     let (mut units, mut counted) = (0usize, 0usize);
-    let mut i = 0;
-    while i < chars.len() {
-        let c = chars[i];
-        if c == '%' && i + 1 < chars.len() {
-            i += 1;
-            let f = chars[i];
+    let mut chars = pattern.chars();
+    while let Some(c) = chars.next() {
+        if c == '%'
+            && let Some(f) = chars.next()
+        {
             if f == 'g' {
                 culture = &culture::INVARIANT;
-                i += 1;
                 continue;
             }
-            match strftime_part(date, f, culture) {
-                Some(text) => out.push_str(&text),
-                None => {
-                    out.push('%');
-                    out.push(f);
-                }
+            if !push_strftime_part(&mut out, date, f, culture) {
+                out.push('%');
+                out.push(f);
             }
         } else {
             out.push(c);
@@ -163,7 +230,6 @@ pub(crate) fn strftime(
         units += crate::util::utf16_len(&out[counted..]);
         counted = out.len();
         check(units)?;
-        i += 1;
     }
     Ok(out)
 }
@@ -216,14 +282,14 @@ fn custom_parse_format(
     Ok((out, culture))
 }
 
-fn today(ctx: &Context<'_>, span: Span) -> DateTime {
+fn today(ctx: &mut Context<'_>, span: Span) -> DateTime {
     ctx.now(span).map(DateTime::date).unwrap_or(DateTime::MIN)
 }
 
 /// `ParseDateTime` of the reference engine: `None` for empty input, the
 /// minimum date when the text cannot be parsed.
 fn parse_date(
-    ctx: &Context<'_>,
+    ctx: &mut Context<'_>,
     args: &Args,
     text: Option<&str>,
     pattern: Option<&str>,
@@ -355,12 +421,18 @@ pub(crate) fn namespace() -> Object {
         &[req("date", ParamKind::DateTime), req("pattern", Str), opt("culture", Str, Value::Null)],
         |ctx, args| {
             let culture = culture_arg(args, args.get(2))?;
-            let Some(pattern) = opt_str(args.get(1)).map(str::to_string) else {
+            let Some(pattern) = opt_str(args.get(1)) else {
                 return Err(fail(args, "Value cannot be null. (Parameter 'pattern')"));
             };
-            let Value::DateTime(date) = args.get(0).clone() else { return Ok(Value::Null) };
-            let pattern = if pattern == "%g" { format!("%g {}", current_format(ctx)) } else { pattern };
-            Ok(Value::from(strftime(ctx, Some(args), date, &pattern, culture)?))
+            let Value::DateTime(date) = *args.get(0) else { return Ok(Value::Null) };
+            let owned;
+            let pattern = if pattern == "%g" {
+                owned = format!("%g {}", current_format(ctx));
+                owned.as_str()
+            } else {
+                pattern
+            };
+            Ok(Value::from(strftime(ctx, Some(args), date, pattern, culture)?))
         },
     );
     let object = ns.finish();

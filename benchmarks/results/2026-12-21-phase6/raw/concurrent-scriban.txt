@@ -1,0 +1,14 @@
+concurrent                 threads     renders/s   scaling         p50         p95         p99
+typical_page_10                  1          3149     1.00x   140.83 µs   403.92 µs     2.15 ms
+typical_page_10                  2         12215     3.88x    43.83 µs   254.42 µs     1.72 ms
+typical_page_10                  4         34620    11.00x    38.71 µs   210.00 µs     1.09 ms
+typical_page_10                  8         39046    12.40x    42.67 µs   463.63 µs     2.41 ms
+typical_page_100                 1          3437     1.00x   210.54 µs   448.63 µs     1.56 ms
+typical_page_100                 2          7307     2.13x   222.58 µs   465.21 µs   602.00 µs
+typical_page_100                 4         11911     3.47x   312.33 µs   652.67 µs   790.67 µs
+typical_page_100                 8          9391     2.73x   433.79 µs     2.37 ms     7.28 ms
+email                            1         39912     1.00x    21.79 µs    24.88 µs   112.08 µs
+email                            2         69555     1.74x    22.58 µs    32.63 µs   250.50 µs
+email                            4         85577     2.14x    26.38 µs    78.75 µs   387.96 µs
+email                            8         69822     1.75x    25.83 µs   166.58 µs     1.38 ms
+for_10k_output                   1           608     1.00x     1.50 ms     2.00 ms     3.94 ms

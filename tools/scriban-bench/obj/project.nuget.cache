@@ -1,0 +1,10 @@
+{
+  "version": 2,
+  "dgSpecHash": "sl+KL36QQjs=",
+  "success": true,
+  "projectFilePath": "/Users/josedr/Developer/My Projects/scribra/tools/scriban-bench/ScribanBench.csproj",
+  "expectedPackageFiles": [
+    "/Users/josedr/.nuget/packages/scriban/7.6.1/scriban.7.6.1.nupkg.sha512"
+  ],
+  "logs": []
+}

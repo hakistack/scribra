@@ -63,15 +63,25 @@ impl Workload {
     }
 }
 
+/// The included partials used by [`engine`], as `(name, source)` pairs.
+pub fn includes() -> Vec<(String, String)> {
+    let mut out = Vec::with_capacity(11);
+    out.push(("header".to_string(), "<header>{{ title }}</header>".to_string()));
+    for i in 0..10 {
+        out.push((
+            format!("part{i}"),
+            format!("<section id=\"p{i}\">{{{{ title }}}} {i}: {{{{ user.name }}}}</section>\n"),
+        ));
+    }
+    out
+}
+
 /// The engine every workload runs on: default limits except `loop_limit`,
 /// an in-memory loader with the included partials, and one host function.
 pub fn engine() -> Engine {
-    let mut loader = MemoryLoader::new().with("header", "<header>{{ title }}</header>");
-    for i in 0..10 {
-        loader = loader.with(
-            format!("part{i}"),
-            format!("<section id=\"p{i}\">{{{{ title }}}} {i}: {{{{ user.name }}}}</section>\n"),
-        );
+    let mut loader = MemoryLoader::new();
+    for (name, source) in includes() {
+        loader = loader.with(name, source);
     }
     Engine::builder()
         .limits(Limits { loop_limit: 0, ..Limits::default() })
@@ -535,6 +545,18 @@ pub fn workloads() -> Vec<Workload> {
         text("data", "html_escape_1k", "{{ for w in words }}{{ w | html.escape }}{{ end }}", data.clone()),
         text("data", "print_array_1k", "{{ numbers }}", data.clone()),
         text("data", "to_json_1k", "{{ products | object.to_json | string.size }}", data),
+        text(
+            "data",
+            "date_format_1k",
+            "{{ d = date.parse '2026-06-15 14:30:45'; for i in 1..1000 }}{{ d | date.add_days i | date.to_string '%Y-%m-%d %H:%M' }} {{ end }}",
+            Value::Null,
+        ),
+        text(
+            "data",
+            "date_parse_1k",
+            "{{ s = 0; for i in 1..1000; d = date.parse '2026-06-15 14:30:45'; s = s + d.year + d.month + d.day; end; s }}",
+            Value::Null,
+        ),
         // real-world rendering
         text("real", "typical_page_10", TYPICAL_PAGE, page_model(10)),
         text("real", "typical_page_100", TYPICAL_PAGE, page_model(100)),

@@ -6,6 +6,8 @@
 //! formatted from their exact value with round-half-to-even at the cut
 //! (IEEE), decimals and integers round half away from zero.
 
+use std::fmt::Write as _;
+
 use num_bigint::BigInt;
 use rust_decimal::{Decimal, RoundingStrategy};
 use scribra_runtime::Value;
@@ -13,11 +15,70 @@ use scribra_syntax::numfmt::{format_f32, format_f64};
 
 use crate::culture::Culture;
 
+/// Fixed-capacity UTF-8 writer over a stack byte buffer (zero allocations).
+struct StackStr<const N: usize> {
+    buf: [u8; N],
+    len: usize,
+}
+
+impl<const N: usize> StackStr<N> {
+    fn new() -> Self {
+        Self { buf: [0u8; N], len: 0 }
+    }
+
+    fn push_byte(&mut self, b: u8) -> bool {
+        if self.len < N {
+            self.buf[self.len] = b;
+            self.len += 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn push_str(&mut self, s: &str) -> bool {
+        let bytes = s.as_bytes();
+        if self.len + bytes.len() <= N {
+            self.buf[self.len..self.len + bytes.len()].copy_from_slice(bytes);
+            self.len += bytes.len();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn as_str(&self) -> &str {
+        std::str::from_utf8(&self.buf[..self.len]).unwrap_or_default()
+    }
+}
+
+impl<const N: usize> std::fmt::Write for StackStr<N> {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        if self.push_str(s) { Ok(()) } else { Err(std::fmt::Error) }
+    }
+}
+
+/// Formats a `u64` into `buf` (zero allocations) and returns the ASCII slice.
+fn write_u64(mut n: u64, buf: &mut [u8; 20]) -> &[u8] {
+    let mut start = buf.len();
+    loop {
+        start -= 1;
+        buf[start] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    &buf[start..]
+}
+
 /// A number to format.
 #[derive(Clone, Debug)]
 pub(crate) enum Num {
-    /// An integer with its .NET width (32, 64, or 0 for `BigInteger`).
-    Int(BigInt, u32),
+    /// A 64-bit integer with its .NET width (32 or 64).
+    I64(i64, u32),
+    /// An arbitrary-precision integer (`BigInteger`).
+    BigInt(BigInt),
     Double(f64),
     Float(f32),
     Decimal(Decimal),
@@ -30,8 +91,8 @@ pub(crate) enum Num {
 impl Num {
     pub(crate) fn from_value(value: &Value) -> Option<Num> {
         Some(match value {
-            Value::Int(i) => Num::Int(BigInt::from(*i), if i32::try_from(*i).is_ok() { 32 } else { 64 }),
-            Value::BigInt(b) => Num::Int((**b).clone(), 0),
+            Value::Int(i) => Num::I64(*i, if i32::try_from(*i).is_ok() { 32 } else { 64 }),
+            Value::BigInt(b) => Num::BigInt((**b).clone()),
             Value::Double(d) => Num::Double(*d),
             Value::Float(f) => Num::Float(*f),
             Value::Decimal(d) => Num::Decimal(*d),
@@ -47,7 +108,8 @@ impl Num {
         match self {
             Num::Double(d) => *d,
             Num::Float(f) => f64::from(*f),
-            Num::Int(i, _) => i.to_string().parse().unwrap_or(0.0),
+            Num::I64(i, _) => *i as f64,
+            Num::BigInt(i) => i.to_string().parse().unwrap_or(0.0),
             Num::Decimal(d) => d.to_string().parse().unwrap_or(0.0),
             Num::Scaled(d, shift) => d * 10f64.powi(*shift),
         }
@@ -55,7 +117,8 @@ impl Num {
 
     fn negative(&self) -> bool {
         match self {
-            Num::Int(i, _) => i.sign() == num_bigint::Sign::Minus,
+            Num::I64(i, _) => *i < 0,
+            Num::BigInt(i) => i.sign() == num_bigint::Sign::Minus,
             Num::Double(d) => d.is_sign_negative() && !d.is_nan(),
             Num::Float(f) => f.is_sign_negative() && !f.is_nan(),
             Num::Decimal(d) => d.is_sign_negative() && !d.is_zero(),
@@ -93,7 +156,14 @@ impl Num {
             }
         };
         match self {
-            Num::Int(i, w) if shift > 0 => Num::Int(i * BigInt::from(10).pow(shift as u32), *w),
+            Num::I64(i, w) if shift > 0 => {
+                if let Some(prod) = 10i64.checked_pow(shift as u32).and_then(|p| i.checked_mul(p)) {
+                    Num::I64(prod, *w)
+                } else {
+                    Num::BigInt(BigInt::from(*i) * BigInt::from(10).pow(shift as u32))
+                }
+            }
+            Num::BigInt(i) if shift > 0 => Num::BigInt(i * BigInt::from(10).pow(shift as u32)),
             Num::Decimal(d) => {
                 let factor = Decimal::from(10i64.pow(shift.unsigned_abs().min(18)));
                 let scaled = if shift > 0 { d.checked_mul(factor) } else { d.checked_div(factor) };
@@ -109,7 +179,8 @@ impl Num {
     /// (integer digits, fraction digits).
     fn fixed(&self, decimals: usize) -> (String, String) {
         match self {
-            Num::Int(i, _) => (i.magnitude().to_string(), "0".repeat(decimals)),
+            Num::I64(i, _) => (i.unsigned_abs().to_string(), "0".repeat(decimals)),
+            Num::BigInt(i) => (i.magnitude().to_string(), "0".repeat(decimals)),
             Num::Double(d) => split_fixed(&format!("{:.*}", decimals, d.abs())),
             Num::Float(f) => split_fixed(&format!("{:.*}", decimals, f.abs())),
             Num::Scaled(d, shift) => {
@@ -144,7 +215,12 @@ impl Num {
                 let (digits, exponent) = split_sci(&format!("{:.*e}", significant - 1, d.abs()));
                 if digits.bytes().all(|b| b == b'0') { (digits, 0) } else { (digits, exponent + shift) }
             }
-            Num::Int(i, _) => round_digits(&i.magnitude().to_string(), 0, significant),
+            Num::I64(i, _) => {
+                let mut buf = [0u8; 20];
+                let digits = std::str::from_utf8(write_u64(i.unsigned_abs(), &mut buf)).unwrap_or("0");
+                round_digits(digits, 0, significant)
+            }
+            Num::BigInt(i) => round_digits(&i.magnitude().to_string(), 0, significant),
             Num::Decimal(d) => {
                 let mantissa = d.mantissa().unsigned_abs().to_string();
                 round_digits(&mantissa, d.scale() as i32, significant)
@@ -309,6 +385,35 @@ fn exponent_text(exponent: i32, min_digits: usize, always_sign: bool, upper: boo
 
 const INVALID: &str = "Format specifier was invalid.";
 
+/// Formats a number with a .NET format string directly into a [`Value`],
+/// avoiding intermediate heap allocations on common formats (such as `'0.00'`,
+/// `'#,##0.00'`, `'F2'`, `'N2'`).
+pub(crate) fn format_value(num: &Num, format_str: &str, culture: &Culture) -> Result<Value, String> {
+    let f = if format_str.is_empty() { "G" } else { format_str };
+    let bytes = f.as_bytes();
+    let standard = bytes[0].is_ascii_alphabetic() && bytes[1..].iter().all(u8::is_ascii_digit) && bytes.len() <= 10;
+    if !standard {
+        if let Some(special) = num.special() {
+            return Ok(Value::from(special));
+        }
+        if let Some(value) = simple_custom_value(num, f, culture) {
+            return Ok(value);
+        }
+        return Ok(Value::from(custom(num, f, culture)));
+    }
+    if let Some(special) = num.special() {
+        return Ok(Value::from(special));
+    }
+    let letter = bytes[0] as char;
+    let precision: Option<usize> = if bytes.len() > 1 { f[1..].parse().ok() } else { None };
+    if matches!(letter.to_ascii_uppercase(), 'F' | 'N')
+        && let Some(value) = simple_fixed_value(num, precision.unwrap_or(2), letter.eq_ignore_ascii_case(&'N'), culture)
+    {
+        return Ok(value);
+    }
+    Ok(Value::from(format(num, f, culture)?))
+}
+
 /// Formats a number with a .NET format string.
 pub(crate) fn format(num: &Num, format: &str, culture: &Culture) -> Result<String, String> {
     let format = if format.is_empty() { "G" } else { format };
@@ -332,8 +437,11 @@ pub(crate) fn format(num: &Num, format: &str, culture: &Culture) -> Result<Strin
             currency(&body, negative, culture)
         }
         'D' => {
-            let Num::Int(i, _) = num else { return Err(INVALID.to_string()) };
-            let mut digits = i.magnitude().to_string();
+            let mut digits = match num {
+                Num::I64(i, _) => i.unsigned_abs().to_string(),
+                Num::BigInt(i) => i.magnitude().to_string(),
+                _ => return Err(INVALID.to_string()),
+            };
             pad_zeros(&mut digits, precision.unwrap_or(0));
             if num.negative() { format!("{minus}{digits}") } else { digits }
         }
@@ -366,12 +474,23 @@ pub(crate) fn format(num: &Num, format: &str, culture: &Culture) -> Result<Strin
             percent(&body, negative, culture)
         }
         'X' => {
-            let Num::Int(i, width) = num else { return Err(INVALID.to_string()) };
-            let mut digits = if i.sign() == num_bigint::Sign::Minus {
-                let modulus: BigInt = BigInt::from(1) << if *width == 32 { 32 } else { 64 };
-                format!("{:x}", modulus + i)
-            } else {
-                format!("{:x}", i)
+            let mut digits = match num {
+                Num::I64(i, width) => {
+                    if *i < 0 {
+                        if *width == 32 { format!("{:x}", *i as u32) } else { format!("{:x}", *i as u64) }
+                    } else {
+                        format!("{:x}", i)
+                    }
+                }
+                Num::BigInt(i) => {
+                    if i.sign() == num_bigint::Sign::Minus {
+                        let modulus: BigInt = BigInt::from(1) << 64;
+                        format!("{:x}", modulus + i)
+                    } else {
+                        format!("{:x}", i)
+                    }
+                }
+                _ => return Err(INVALID.to_string()),
             };
             if upper {
                 digits = digits.to_uppercase();
@@ -380,18 +499,278 @@ pub(crate) fn format(num: &Num, format: &str, culture: &Culture) -> Result<Strin
             digits
         }
         'B' => {
-            let Num::Int(i, width) = num else { return Err(INVALID.to_string()) };
-            let mut digits = if i.sign() == num_bigint::Sign::Minus {
-                let modulus: BigInt = BigInt::from(1) << if *width == 32 { 32 } else { 64 };
-                (modulus + i).to_str_radix(2)
-            } else {
-                i.to_str_radix(2)
+            let mut digits = match num {
+                Num::I64(i, width) => {
+                    if *i < 0 {
+                        if *width == 32 { format!("{:b}", *i as u32) } else { format!("{:b}", *i as u64) }
+                    } else {
+                        format!("{:b}", i)
+                    }
+                }
+                Num::BigInt(i) => {
+                    if i.sign() == num_bigint::Sign::Minus {
+                        let modulus: BigInt = BigInt::from(1) << 64;
+                        (modulus + i).to_str_radix(2)
+                    } else {
+                        i.to_str_radix(2)
+                    }
+                }
+                _ => return Err(INVALID.to_string()),
             };
             pad_zeros(&mut digits, precision.unwrap_or(0));
             digits
         }
         _ => return Err(INVALID.to_string()),
     })
+}
+
+/// Zero-intermediate-allocation fast path for standard `F` and `N` formats
+/// on `Double`, `Float`, and `I64` when the formatted output fits in a stack
+/// buffer (the vast majority of real-world calls).
+fn simple_fixed_value(num: &Num, decimals: usize, grouped: bool, culture: &Culture) -> Option<Value> {
+    if decimals > 20 {
+        return None;
+    }
+    let mut raw = StackStr::<64>::new();
+    match num {
+        Num::I64(i, _) => {
+            let mut ibuf = [0u8; 20];
+            let int_bytes = write_u64(i.unsigned_abs(), &mut ibuf);
+            let mut out = StackStr::<96>::new();
+            if *i < 0 {
+                out.push_byte(b'-');
+            }
+            push_grouped(&mut out, int_bytes, grouped, culture.group_sep)?;
+            if decimals > 0 {
+                if !out.push_str(culture.decimal_sep) {
+                    return None;
+                }
+                for _ in 0..decimals {
+                    if !out.push_byte(b'0') {
+                        return None;
+                    }
+                }
+            }
+            return Some(Value::from(out.as_str()));
+        }
+        Num::Double(d) => {
+            if write!(raw, "{:.*}", decimals, d.abs()).is_err() {
+                return None;
+            }
+        }
+        Num::Float(f) => {
+            if write!(raw, "{:.*}", decimals, f.abs()).is_err() {
+                return None;
+            }
+        }
+        _ => return None,
+    }
+    let text = raw.as_str();
+    let (int_str, frac_str) = text.split_once('.').unwrap_or((text, ""));
+    let zero = int_str.bytes().all(|b| b == b'0') && frac_str.bytes().all(|b| b == b'0');
+    let mut out = StackStr::<96>::new();
+    if show_minus(num, zero) {
+        out.push_byte(b'-');
+    }
+    push_grouped(&mut out, int_str.as_bytes(), grouped, culture.group_sep)?;
+    if !frac_str.is_empty() && (!out.push_str(culture.decimal_sep) || !out.push_str(frac_str)) {
+        return None;
+    }
+    Some(Value::from(out.as_str()))
+}
+
+fn push_grouped<const N: usize>(out: &mut StackStr<N>, digits: &[u8], grouped: bool, sep: &str) -> Option<()> {
+    let len = digits.len();
+    for (i, &b) in digits.iter().enumerate() {
+        if grouped && i > 0 && (len - i).is_multiple_of(3) && !out.push_str(sep) {
+            return None;
+        }
+        if !out.push_byte(b) {
+            return None;
+        }
+    }
+    Some(())
+}
+
+/// Fast path for simple custom numeric formats made purely of `0`, `#`, `,`
+/// (grouping only, no trailing scaling commas) and at most one `.` (such as
+/// `'0.00'`, `'0.##'`, `'#,##0.00'`, `'000'`). Runs completely on the stack
+/// and allocates only the final `Arc<str>`.
+fn simple_custom_value(num: &Num, format: &str, culture: &Culture) -> Option<Value> {
+    if format.is_empty() {
+        return None;
+    }
+    let mut seen_point = false;
+    let mut seen_int_digit = false;
+    let mut pending_commas = 0u32;
+    let mut grouping = false;
+    let mut int_placeholders = 0usize;
+    let mut first_int_zero: Option<usize> = None;
+    let mut max_frac = 0usize;
+    let mut min_frac = 0usize;
+
+    for &b in format.as_bytes() {
+        match b {
+            b'0' | b'#' => {
+                if !seen_point {
+                    if pending_commas > 0 {
+                        if seen_int_digit {
+                            grouping = true;
+                        }
+                        pending_commas = 0;
+                    }
+                    if b == b'0' && first_int_zero.is_none() {
+                        first_int_zero = Some(int_placeholders);
+                    }
+                    int_placeholders += 1;
+                    seen_int_digit = true;
+                } else {
+                    max_frac += 1;
+                    if b == b'0' {
+                        min_frac = max_frac;
+                    }
+                }
+            }
+            b',' => {
+                if !seen_point && seen_int_digit {
+                    pending_commas += 1;
+                }
+            }
+            b'.' => {
+                if seen_point || pending_commas > 0 {
+                    return None;
+                }
+                seen_point = true;
+            }
+            _ => return None,
+        }
+    }
+    // Trailing commas after integer digits scale by 10^-3: use the general path.
+    if pending_commas > 0 || max_frac > 20 || int_placeholders > 40 {
+        return None;
+    }
+    let min_int = first_int_zero.map_or(0, |i| int_placeholders - i);
+
+    let mut int_buf = [0u8; 48];
+    let mut int_len = 0usize;
+    let mut frac_buf = [0u8; 24];
+    let mut frac_len = 0usize;
+
+    match num {
+        Num::I64(i, _) => {
+            let mut raw = [0u8; 20];
+            let d = write_u64(i.unsigned_abs(), &mut raw);
+            int_buf[..d.len()].copy_from_slice(d);
+            int_len = d.len();
+            frac_buf[..max_frac].fill(b'0');
+            frac_len = max_frac;
+        }
+        Num::Double(_) | Num::Float(_) => {
+            let (abs, sig) = match num {
+                Num::Double(v) => (v.abs(), 15usize),
+                Num::Float(v) => (f64::from(v.abs()), 7usize),
+                _ => unreachable!(),
+            };
+            let mut sci = StackStr::<32>::new();
+            if write!(sci, "{:.*e}", sig - 1, abs).is_err() {
+                return None;
+            }
+            let (mantissa, exp_str) = sci.as_str().split_once('e')?;
+            let mut digits = [0u8; 16];
+            let mut dlen = 0usize;
+            for &b in mantissa.as_bytes() {
+                if b.is_ascii_digit() {
+                    digits[dlen] = b;
+                    dlen += 1;
+                }
+            }
+            let all_zero = digits[..dlen].iter().all(|&b| b == b'0');
+            let exponent = if all_zero { 0 } else { exp_str.parse::<i32>().ok()? };
+
+            let mut point = i64::from(exponent) + 1;
+            let keep = point + max_frac as i64;
+            let kept = usize::try_from(keep.max(0)).unwrap_or(0).min(dlen);
+            let round_up = keep >= 0 && kept < dlen && digits[kept] >= b'5';
+            let mut bump = None;
+            let mut carry_out = false;
+            if round_up {
+                bump = digits[..kept].iter().rposition(|&b| b != b'9');
+                if bump.is_none() {
+                    carry_out = true;
+                    point += 1;
+                }
+            }
+            if point > int_buf.len() as i64 {
+                return None;
+            }
+            let digit_at = |index: i64| -> u8 {
+                let Ok(i) = usize::try_from(index) else { return b'0' };
+                if carry_out {
+                    return if i == 0 { b'1' } else { b'0' };
+                }
+                if i >= kept {
+                    return b'0';
+                }
+                match bump {
+                    Some(b) if i == b => digits[i] + 1,
+                    Some(b) if i > b => b'0',
+                    _ => digits[i],
+                }
+            };
+            if point <= 0 {
+                int_buf[0] = b'0';
+                int_len = 1;
+            } else {
+                for idx in 0..point {
+                    int_buf[int_len] = digit_at(idx);
+                    int_len += 1;
+                }
+            }
+            for k in 0..max_frac as i64 {
+                frac_buf[frac_len] = digit_at(point + k);
+                frac_len += 1;
+            }
+        }
+        _ => return None,
+    }
+
+    let zero = int_buf[..int_len].iter().all(|&b| b == b'0') && frac_buf[..frac_len].iter().all(|&b| b == b'0');
+    // Strip leading zeros of integer part, then left-pad to `min_int`.
+    let first_nz = int_buf[..int_len].iter().position(|&b| b != b'0').unwrap_or(int_len);
+    let trimmed = &int_buf[first_nz..int_len];
+    let pad_zeros = min_int.saturating_sub(trimmed.len());
+    let total_int_digits = pad_zeros + trimmed.len();
+    // Trim trailing zeros of fraction part down to `min_frac`.
+    while frac_len > min_frac && frac_buf[frac_len - 1] == b'0' {
+        frac_len -= 1;
+    }
+
+    let mut out = StackStr::<96>::new();
+    if num.negative() && !(zero && !num.is_float()) && !out.push_byte(b'-') {
+        return None;
+    }
+    if int_placeholders > 0 {
+        for i in 0..total_int_digits {
+            if grouping && i > 0 && (total_int_digits - i).is_multiple_of(3) && !out.push_str(culture.group_sep) {
+                return None;
+            }
+            let b = if i < pad_zeros { b'0' } else { trimmed[i - pad_zeros] };
+            if !out.push_byte(b) {
+                return None;
+            }
+        }
+    }
+    if seen_point && frac_len > 0 {
+        if !out.push_str(culture.decimal_sep) {
+            return None;
+        }
+        for &b in &frac_buf[..frac_len] {
+            if !out.push_byte(b) {
+                return None;
+            }
+        }
+    }
+    Some(Value::from(out.as_str()))
 }
 
 fn general(num: &Num, precision: Option<usize>, culture: &Culture, upper: bool) -> String {
@@ -401,7 +780,8 @@ fn general(num: &Num, precision: Option<usize>, culture: &Culture, upper: bool) 
         return match num {
             Num::Double(d) => localize(format_f64(*d)),
             Num::Float(f) => localize(format_f32(*f)),
-            Num::Int(i, _) => i.to_string(),
+            Num::I64(i, _) => i.to_string(),
+            Num::BigInt(i) => i.to_string(),
             Num::Decimal(d) => localize(d.to_string()),
             Num::Scaled(..) => {
                 let (digits, exponent) = num.scientific(17);
@@ -526,7 +906,8 @@ fn custom(num: &Num, format: &str, culture: &Culture) -> String {
     let sections = split_sections(format);
     let negative = num.negative();
     let zero_value = match num {
-        Num::Int(i, _) => i.sign() == num_bigint::Sign::NoSign,
+        Num::I64(i, _) => *i == 0,
+        Num::BigInt(i) => i.sign() == num_bigint::Sign::NoSign,
         Num::Double(d) => *d == 0.0,
         Num::Float(f) => *f == 0.0,
         Num::Decimal(d) => d.is_zero(),
@@ -666,7 +1047,7 @@ fn custom_section(num: &Num, section: &str, culture: &Culture) -> (String, bool)
     let buffer = match &scaled {
         Num::Double(_) | Num::Scaled(..) => Some((scaled.scientific(15), 15)),
         Num::Float(_) => Some((scaled.scientific(7), 7)),
-        Num::Int(..) | Num::Decimal(_) => None,
+        Num::I64(..) | Num::BigInt(_) | Num::Decimal(_) => None,
     };
     let (mut int_digits, mut frac_digits, exponent) = if exponent_index.is_some() {
         let int_count = int_placeholders.len().max(1);
@@ -696,16 +1077,13 @@ fn custom_section(num: &Num, section: &str, culture: &Culture) -> (String, bool)
         frac_digits.pop();
     }
 
-    let mut out = String::new();
+    let mut out = String::with_capacity(int_digits.len() + frac_digits.len() + 8);
     let total_int = int_placeholders.len();
     let mut int_seen = 0usize;
-    let int_len = int_digits.len();
+    let int_bytes = int_digits.as_bytes();
+    let int_len = int_bytes.len();
     let mut frac_iter = frac_digits.chars();
     let mut after_point = false;
-    let digit_text = |index_from_left: usize| -> String {
-        // index_from_left is the position among the int digits to emit.
-        int_digits[index_from_left..index_from_left + 1].to_string()
-    };
     let mut emitted_int = 0usize;
     for part in &parts {
         match part {
@@ -717,8 +1095,8 @@ fn custom_section(num: &Num, section: &str, culture: &Culture) -> (String, bool)
                 let start = if int_seen == 1 { 0 } else { int_len.saturating_sub(position_from_right) };
                 let end = int_len.saturating_sub(position_from_right - 1);
                 let start = start.max(emitted_int);
-                for i in start..end {
-                    out.push_str(&digit_text(i));
+                for (i, &b) in int_bytes.iter().enumerate().take(end).skip(start) {
+                    out.push(b as char);
                     emitted_int = i + 1;
                     let remaining = int_len - emitted_int;
                     if grouping && remaining > 0 && remaining.is_multiple_of(3) {

@@ -1,0 +1,9 @@
+compile                             samples        mean         p50         p95         p99
+real/typical_page_10                  28729    12.07 µs    10.79 µs    11.67 µs    20.46 µs
+real/typical_page_100                 50000    12.86 µs    10.54 µs    11.08 µs    37.21 µs
+real/email                            50000    21.30 µs    19.38 µs    20.67 µs    55.67 µs
+real/json_output_1k                   50000     5.85 µs     5.38 µs     5.75 µs     7.38 µs
+real/report_1k                        50000     9.57 µs     8.75 µs     9.42 µs    12.92 µs
+real/report_10k                       50000     9.49 µs     8.71 µs     9.29 µs    12.25 µs
+real/codegen                          50000    11.35 µs    10.46 µs    11.04 µs    14.33 µs
+real/include_heavy                    50000     5.02 µs     4.63 µs     4.96 µs     6.08 µs

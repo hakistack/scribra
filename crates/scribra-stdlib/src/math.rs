@@ -50,18 +50,19 @@ pub(crate) fn verify_format_precision(ctx: &Context<'_>, args: &scribra_runtime:
     crate::util::verify_len(ctx, args, precision)
 }
 
-/// `IFormattable.ToString(format, culture)` for numbers.
-pub(crate) fn format_number(
+/// `IFormattable.ToString(format, culture)` for numbers, returning a [`Value`]
+/// directly so stack-formatted results need only a single `Arc<str>` allocation.
+pub(crate) fn format_number_value(
     args: &scribra_runtime::Args,
     num: &Num,
     format: &str,
     culture_name: Option<&str>,
-) -> Result<String> {
+) -> Result<Value> {
     let culture = match culture_name {
         Some(name) => culture::find(name).map_err(|m| fail(args, m))?,
         None => &culture::INVARIANT,
     };
-    numfmt::format(num, format, culture).map_err(|m| fail(args, m))
+    numfmt::format_value(num, format, culture).map_err(|m| fail(args, m))
 }
 
 pub(crate) fn namespace() -> Object {
@@ -104,20 +105,20 @@ pub(crate) fn namespace() -> Object {
     });
     ns.add("floor", &[req("value", Double)], |_, args| Ok(Value::Double(f64_arg(args.get(0)).floor())));
     ns.add("format", &[req("value", Any), req("format", Str), opt("culture", Str, Value::Null)], |ctx, args| {
-        let value = args.get(0).clone();
+        let value = args.get(0);
         if value.is_null() {
             return Ok(Value::from(""));
         }
-        let format = str_or_empty(args.get(1)).to_string();
-        let Some(num) = Num::from_value(&value) else {
-            let shown = crate::util::display(ctx, &value)?;
+        let format = str_or_empty(args.get(1));
+        let Some(num) = Num::from_value(value) else {
+            let shown = crate::util::display(ctx, &value.clone())?;
             return Err(scribra_runtime::RuntimeError::new(
                 args.span(),
                 format!("Unexpected `{shown}`. Must be a formattable number"),
             ));
         };
-        verify_format_precision(ctx, args, &format)?;
-        Ok(Value::from(format_number(args, &num, &format, opt_str(args.get(2)))?))
+        verify_format_precision(ctx, args, format)?;
+        format_number_value(args, &num, format, opt_str(args.get(2)))
     });
     ns.add("is_number", &[req("value", Any)], |_, args| Ok(Value::Bool(is_number(args.get(0)))));
     ns.add("minus", &[req("value", Any), req("with", Any)], |ctx, args| {
@@ -172,16 +173,7 @@ fn random_bytes(ctx: &mut Context<'_>, span: scribra_runtime::Span) -> Result<[u
     let key = "math.random.state".to_string();
     let mut state = match ctx.state.get(&key) {
         Some(Value::Int(s)) => *s as u64,
-        _ => {
-            use std::hash::{BuildHasher, Hash, Hasher};
-            static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-            let now = ctx.now(span).map(|d| i64::try_from(d.unix_nanos()).unwrap_or(0) as u64).unwrap_or(0);
-            let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
-            COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed).hash(&mut hasher);
-            now.hash(&mut hasher);
-            // xorshift must not start from zero.
-            hasher.finish() | 1
-        }
+        _ => ctx.render_seed(span),
     };
     let mut out = [0u8; 16];
     for chunk in out.chunks_mut(8) {

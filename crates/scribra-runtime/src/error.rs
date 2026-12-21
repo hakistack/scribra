@@ -38,6 +38,9 @@ pub struct RuntimeError {
     span: Span,
     source: Option<SourceFile>,
     diagnostics: Option<Box<Diagnostics>>,
+    /// An internal signal of asynchronous renders (ADR 0027): the value is
+    /// not known yet. Never returned to callers.
+    suspended: bool,
 }
 
 impl RuntimeError {
@@ -48,7 +51,19 @@ impl RuntimeError {
 
     /// Creates an error with an explicit kind.
     pub fn with_kind(kind: ErrorKind, span: Span, message: impl Into<String>) -> Self {
-        Self { kind, message: message.into(), span, source: None, diagnostics: None }
+        Self { kind, message: message.into(), span, source: None, diagnostics: None, suspended: false }
+    }
+
+    /// The internal "value not known yet" signal of asynchronous renders.
+    pub(crate) fn suspend(span: Span) -> Self {
+        let mut error = Self::with_kind(ErrorKind::Runtime, span, "The value is not known yet.");
+        error.suspended = true;
+        error
+    }
+
+    /// Whether this is the internal signal of [`Self::suspend`].
+    pub(crate) fn is_suspend(&self) -> bool {
+        self.suspended
     }
 
     /// Creates a resource limit error.
@@ -65,6 +80,7 @@ impl RuntimeError {
             span: Span::default(),
             source: Some(source),
             diagnostics: Some(Box::new(diagnostics)),
+            suspended: false,
         }
     }
 

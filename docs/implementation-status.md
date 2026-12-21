@@ -1,6 +1,6 @@
 # Implementation status
 
-Last updated: 2026-12-06. Covers **Phases 0–4** and **HTML mode**
+Last updated: 2026-12-21. Covers **Phases 0–5** and **HTML mode**
 (ADR 0019, including Addendum A1–A4; see
 [implementation-roadmap.md](implementation-roadmap.md)). The reference
 engine is Scriban **7.6.1**, commit `6e278bc7`.
@@ -29,9 +29,9 @@ Feature-level status: [compatibility-matrix.md](compatibility-matrix.md).
 | Crate | Contents | State |
 |---|---|---|
 | `scribra-syntax` | `Span`/`SourceFile`, diagnostics with `SBRnnnn` codes, mode-based lexer, recursive-descent/precedence parser, AST, visitors, `analyze()`, printers, .NET number formatting, stack-safety helpers | Complete for the Scriban grammar; Liquid not started |
-| `scribra-runtime` | `Value` model, conversions, operators (`ops`), tree-walking interpreter, `Context`, limits, capabilities, cancellation, host-function ABI, loaders, includes, output sinks, `DateTime`/`TimeSpan` | Complete |
+| `scribra-runtime` | `Value` model, conversions, operators (`ops`), tree-walking interpreter, `Context`, limits, capabilities, cancellation, host-function ABI (synchronous and asynchronous), loaders and cache policies, includes, asynchronous render bridge, output sinks, `DateTime`/`TimeSpan` | Complete |
 | `scribra-stdlib` | `array`, `date`, `html`, `math`, `object`, `regex`, `string`, `timespan`; date formatting/parsing, cultures, JSON | Complete; cultures and regex are Partial (see matrix) |
-| `scribra` | `Engine`/`EngineBuilder`, `Template`, `Script`, `Expression`, `context!`, serde bridge, `FileSystemLoader` (`fs` feature), HTML mode (`html` feature) | Complete |
+| `scribra` | `Engine`/`EngineBuilder`, `Template`, `Script`, `Expression`, `context!`, serde bridge, `FileSystemLoader` (`fs` feature), HTML mode (`html` feature), `get_template`, asynchronous rendering (`async` feature) | Complete |
 | `scribra-html` | HTML mode (ADR 0019): span-preserving tokenizer, light element tree, compiler to the AST with `Escape` nodes, `sb-*`/`data-sb-*` directives, directive catalog | Complete for the first version; components and typed models (A5) are phase 2 |
 | `scribra-cli` | `scribra check` (text or JSON diagnostics, exit status 0/1/2) and `scribra gen-editor-data` (VS Code custom data, JetBrains web-types) | Complete for Addendum A1 and A4 |
 | `scribra-tests` | compatibility, differential, security and integration suites; `differential-golden` and `compat-report` bins | Complete |
@@ -74,10 +74,32 @@ autonomously during implementation:
 | `scribra check` output and JSON layout (version 1); `clap` for the CLI only | ADR 0019, Addendum A4 |
 | No cache-line padding (no false sharing found); `Object::set_shared` avoids shared `Arc` count writes; per-thread regex cache | performance-strategy §2.3, ADR 0020 |
 | Small objects as vectors, `insert_many`, reused argument vectors, ASCII case mapping, fixed hash for builtin names only, stack check every 4 frames | ADR 0020, performance-strategy §2.4, security model §2.9 |
-| Engine-level cache of compiled includes, only for loaders that declare immutable content | ADR 0021 |
+| Engine-level cache of compiled includes, only for loaders that declare immutable content | ADR 0021 (amended by 0026) |
 | Tree-walking interpreter kept; bytecode VM deferred until dispatch shows in profiles | ADR 0022 |
 | Sealed collections read without locks (`to_value`, `Object::sealed`, `Array::sealed`, engine globals, builtins); render-owned loop variables with lazy loop state; `date` overlay; per-render scope cache for builtin and global names | ADR 0023 |
 | P0 robustness fixes and P1 hot-path work from the 2026-12 audit (no new runtime dependency) | [docs/performance/](performance/audit.md) |
+| Asynchronous rendering by replay on the caller's thread: recorded answers, impure calls exactly once, speculative concurrent pure calls, worker-thread fallback after 8 passes; no executor dependency; `async` feature | ADR 0027 (supersedes 0025) |
+| Host functions declare `Effects` (impure by default; builtins pure) | ADR 0027 |
+| `AsyncTemplateLoader` resolves synchronously and loads asynchronously | ADR 0025 |
+| Cache policies `Content` (default), `Fingerprint`, `Immutable`, chosen by the loader; every loader cached; `FileSystemLoader` validates by mtime, size and inode | ADR 0026 |
+| `Engine::get_template` shares the include cache and ignores `Capabilities::include` (host code) | ADR 0026 |
+
+## Verification of Phase 5 (2026-12-21, macOS arm64, Rust 1.100)
+
+| Check | Result |
+|---|---|
+| `cargo fmt --all -- --check` | pass |
+| `cargo clippy --workspace --all-targets --all-features -- -D warnings`, and `-p scribra --no-default-features` | pass |
+| `cargo test --workspace --all-features` | pass, including `async_render` (27), `async_equivalence` and `template_cache` (9); `async_render` also passed 30 consecutive runs |
+| `cargo test -p scribra --no-default-features --features async` | pass |
+| `RUSTDOCFLAGS="-D warnings" cargo doc` for the workspace and for `scribra` with `async`, `async,fs`, `serde,stdlib` | pass |
+| `cargo check -p scribra --features html --target wasm32-unknown-unknown` | pass |
+| Example `async` | runs |
+| `real/include_heavy` against HEAD | 8.62 µs vs 8.69 µs (within noise) |
+| Asynchronous overhead (release, minimal executor), after ADR 0027 | trivial render 1.09 µs async vs 0.87 µs sync (was 22 µs); 100 ready awaits 26 µs (was 816 µs); 100 pending pure awaits 70 µs and one wait |
+| `tests/tests/async_equivalence.rs` | every differential case (over 20,000) renders identically asynchronously, in one pass and with a forced speculative first pass |
+| `cargo check -p scribra --features html,async,serde,stdlib --target wasm32-unknown-unknown`, and a render with pending concurrent futures run in Node | pass; output correct, 4 pure calls concurrent, 3 polls |
+| MSRV (1.88) build | not run locally (no 1.88 toolchain); CI runs it |
 
 ## Verification (2026-12-06, macOS arm64, Rust 1.100)
 
@@ -100,18 +122,16 @@ autonomously during implementation:
 | MSRV (1.88) build | not re-run for HTML mode and the CLI: no 1.88 toolchain on this machine. CI runs it |
 
 The CI workflows (`.github/workflows/ci.yml`, `compat.yml`) automate these
-checks on Linux, macOS and Windows with stable Rust and the MSRV. They have
-been written but not yet run on GitHub, because the repository has not been
-pushed.
+checks on Linux, macOS and Windows with stable Rust and the MSRV. Until
+2026-12-21 they failed on Windows (CRLF checkouts of the fixtures, fixed by
+`.gitattributes`) and in `compat.yml` (the `tests/src/bin` tools were
+ignored by `.gitignore`); both fixes await a CI run.
 
 ## Known limitations
 
 - **Not implemented:**
   - Liquid frontend;
   - the .NET AST-visualizer output;
-  - async rendering;
-  - include caching for loaders that do not declare immutable content
-    (their includes are re-parsed on every render; ADR 0021);
   - bytecode VM (ADR 0022), LSP and WASM bindings.
 - **Partial:**
   - Cultures: only a small table plus fallback.

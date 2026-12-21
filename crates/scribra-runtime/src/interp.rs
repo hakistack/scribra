@@ -178,8 +178,18 @@ impl Context<'_> {
     /// Calls a function value with positional arguments (used by builtins
     /// such as `array.each` and by the host).
     pub fn call_function(&mut self, function: &Function, args: Vec<Value>, span: Span) -> Result<Value> {
-        let spans = vec![span; args.len()];
+        let (_, mut spans) = self.take_arg_buffers(args.len());
+        spans.resize(args.len(), span);
         self.call_with_values(Caller::Host(span), function, args, spans, None, span)
+    }
+
+    /// Calls a function value with a single positional argument, reusing the
+    /// render's argument buffers (zero vector allocations).
+    pub fn call_function_1(&mut self, function: &Function, arg: Value, span: Span) -> Result<Value> {
+        let (mut values, mut spans) = self.take_arg_buffers(1);
+        values.push(arg);
+        spans.push(span);
+        self.call_with_values(Caller::Host(span), function, values, spans, None, span)
     }
 
     // ------------------------------------------------------------------
@@ -214,12 +224,31 @@ impl Context<'_> {
                 if matches!(stmt.kind, StmtKind::End) {
                     continue;
                 }
-                result = self.eval_stmt(stmt)?;
+                result = if self.is_async() {
+                    // a pass of an asynchronous render skips statements
+                    // that need an answer not known yet (ADR 0027)
+                    let marks = self.spec_marks();
+                    match self.eval_stmt(stmt) {
+                        Ok(value) => value,
+                        Err(error) if error.is_suspend() => {
+                            self.skip_statement(marks, stmt);
+                            continue;
+                        }
+                        Err(error) => return Err(error),
+                    }
+                } else {
+                    self.eval_stmt(stmt)?
+                };
                 let can_output = !matches!(&stmt.kind, StmtKind::Expr(e) if matches!(e.kind, ExprKind::Assign(_)));
                 if !can_output {
                     result = Value::Null;
                 } else if !result.is_null() && self.flow != Flow::Return && self.enable_output {
-                    self.write_value(&result)?;
+                    match &stmt.kind {
+                        StmtKind::Expr(e) if self.options.auto_escape && !self.writes_markup(e) => {
+                            self.write_value_escaped(&result)?;
+                        }
+                        _ => self.write_value(&result)?,
+                    }
                     result = Value::Null;
                 }
                 if self.flow != Flow::None {
@@ -230,6 +259,14 @@ impl Context<'_> {
         })();
         self.current_indent = previous_indent;
         outcome.map(|()| result)
+    }
+
+    /// Under `auto_escape`: whether the statement `e` ends in a call to a
+    /// markup function (`{{ x | html.raw }}`, `{{ section 'id' }}`), whose
+    /// result is written as is (ADR 0028).
+    fn writes_markup(&self, e: &Expr) -> bool {
+        let callee = final_callee(e);
+        callee.is_some_and(|c| self.options.markup_functions.iter().any(|name| callee_is(c, name)))
     }
 
     #[inline(never)]
@@ -355,7 +392,7 @@ impl Context<'_> {
             }
             StmtKind::Return(expr) => {
                 let value = match expr {
-                    Some(e) => self.eval(e, false)?,
+                    Some(e) => self.eval_value(e)?,
                     None => Value::Null,
                 };
                 let value = match value {
@@ -528,11 +565,9 @@ impl Context<'_> {
         if table_row {
             self.write("<tr class=\"row1\">")?;
         }
-        let state = self.new_object();
         let length = i64::try_from(count).unwrap_or(i64::MAX);
-        state.insert("length", Value::Int(length));
         let state_name = if table_row { "tablerow" } else { "for" };
-        self.set_loop_state(&Variable::new(state_name, VariableScope::Global, Span::default()), state)?;
+        self.set_loop_state(state_name, length);
         let mut loop_result = Value::Null;
         let mut previous: Option<Value> = None;
         let mut entered = false;
@@ -595,9 +630,7 @@ impl Context<'_> {
     }
 
     fn eval_while(&mut self, s: &WhileStmt) -> Result<Value> {
-        let state = self.new_object();
-        state.insert("length", Value::Int(0));
-        self.set_loop_state(&Variable::new("while", VariableScope::Global, Span::default()), state)?;
+        self.set_loop_state("while", 0);
         let mut result = Value::Null;
         let mut index: i64 = 0;
         loop {
@@ -605,7 +638,7 @@ impl Context<'_> {
             let Some(condition) = &s.condition else {
                 break;
             };
-            let v = self.eval(condition, false)?;
+            let v = self.eval_value(condition)?;
             if !convert::to_bool(&v) {
                 break;
             }
@@ -758,12 +791,49 @@ impl Context<'_> {
     // Expressions
     // ------------------------------------------------------------------
 
+    /// Evaluates a leaf expression (`Literal`, `Variable`, or a borrowed
+    /// `Member` path) in the caller's frame; any compound expression goes
+    /// through [`Self::eval_mode`] so native stack budgets still apply.
+    #[inline]
+    fn eval_leaf<'e>(&mut self, expr: &'e Expr, pipe: &mut Pipe<'e>) -> Result<Value> {
+        match &expr.kind {
+            ExprKind::Literal(literal) => Ok(literal_to_value(literal)),
+            ExprKind::Variable(v) => {
+                let value = self.get_variable(v)?;
+                if let Value::Function(f) = value {
+                    if !f.is_block() {
+                        let from = pipe.pop();
+                        return self.call(Caller::Expr(expr), &f, &[], from, pipe, expr.span);
+                    }
+                    return Ok(Value::Function(f));
+                }
+                Ok(value)
+            }
+            ExprKind::Member(_) => match self.borrowed_member(expr) {
+                Some(Value::Function(_)) | None => self.eval_mode(expr, Mode { level: 0, alias: false }, pipe),
+                Some(value) => Ok(value),
+            },
+            _ => self.eval_mode(expr, Mode { level: 0, alias: false }, pipe),
+        }
+    }
+
     /// [`Self::eval`] of a statement's expression or a condition, where
-    /// most are a member path (`r.Active`, `{{ r.Name }}`) or a pipe: those
-    /// are evaluated in the statement's frame, as `get_path` and
-    /// `eval_pipe` would below `eval`.
+    /// most are a member path (`r.Active`, `{{ r.Name }}`), variable,
+    /// binary op, assignment, call, or pipe: evaluated in the statement's
+    /// frame without an extra `eval_mode` recursion frame.
     fn eval_value(&mut self, expr: &Expr) -> Result<Value> {
         match &expr.kind {
+            ExprKind::Literal(literal) => Ok(literal_to_value(literal)),
+            ExprKind::Variable(v) => {
+                let value = self.get_variable(v)?;
+                if let Value::Function(f) = value {
+                    if !f.is_block() {
+                        return self.call(Caller::Expr(expr), &f, &[], None, &mut Pipe::new(), expr.span);
+                    }
+                    return Ok(Value::Function(f));
+                }
+                Ok(value)
+            }
             ExprKind::Member(_) => match self.borrowed_member(expr) {
                 Some(Value::Function(f)) if !f.is_block() => {
                     self.call(Caller::Expr(expr), &f, &[], None, &mut Pipe::new(), expr.span)
@@ -771,19 +841,41 @@ impl Context<'_> {
                 Some(value) => Ok(value),
                 None => self.eval(expr, false),
             },
+            ExprKind::Binary(b) => self.eval_binary(b, expr.span, &mut Pipe::new()),
+            ExprKind::Assign(a) if a.op.binary().is_none() => {
+                let value = match &a.value.kind {
+                    ExprKind::Binary(b) => self.eval_binary(b, a.value.span, &mut Pipe::new())?,
+                    ExprKind::Call(call) => self.eval_call(&a.value, call, &mut Pipe::new())?,
+                    ExprKind::Pipe(p) => self.eval_pipe(p, &mut Pipe::new())?,
+                    _ => self.eval_leaf(&a.value, &mut Pipe::new())?,
+                };
+                self.set_value(&a.target, value)?;
+                Ok(Value::Null)
+            }
             ExprKind::Pipe(p) => self.eval_pipe(p, &mut Pipe::new()),
             ExprKind::Call(call) => self.eval_call(expr, call, &mut Pipe::new()),
             _ => self.eval(expr, false),
         }
     }
 
-    /// [`Self::eval`] of a call argument. Literals and member paths that
-    /// are not functions (`r.Name`) are read in the call's frame; anything
-    /// else, including every expression that can nest, gets its own frame.
+    /// [`Self::eval`] of a call argument. Literals, variables, and member
+    /// paths that are not functions (`r.Name`) are read in the call's frame;
+    /// anything else, including every expression that can nest, gets its own
+    /// frame.
     #[inline]
     fn eval_arg(&mut self, expr: &Expr) -> Result<Value> {
         match &expr.kind {
             ExprKind::Literal(literal) => Ok(literal_to_value(literal)),
+            ExprKind::Variable(v) => {
+                let value = self.get_variable(v)?;
+                if let Value::Function(f) = value {
+                    if !f.is_block() {
+                        return self.call(Caller::Expr(expr), &f, &[], None, &mut Pipe::new(), expr.span);
+                    }
+                    return Ok(Value::Function(f));
+                }
+                Ok(value)
+            }
             ExprKind::Member(_) => match self.borrowed_member(expr) {
                 Some(Value::Function(_)) | None => self.eval(expr, false),
                 Some(value) => Ok(value),
@@ -883,18 +975,52 @@ impl Context<'_> {
                 result.map(|()| Value::Object(object))
             }
             ExprKind::InterpolatedString(parts) => {
-                let mut out = String::new();
+                let mut stack = [0u8; 128];
+                let mut slen = 0usize;
+                let mut heap: Option<String> = None;
+                let max = self.limits.limit_to_string;
+                let short_ok = self.tostr_level == 0 && (max == 0 || max > 32);
+                let mut append = |chunk: &str| {
+                    if let Some(out) = &mut heap {
+                        out.push_str(chunk);
+                    } else if slen + chunk.len() <= stack.len() {
+                        stack[slen..slen + chunk.len()].copy_from_slice(chunk.as_bytes());
+                        slen += chunk.len();
+                    } else {
+                        let mut out = String::with_capacity((slen + chunk.len()).max(256));
+                        out.push_str(std::str::from_utf8(&stack[..slen]).unwrap_or_default());
+                        out.push_str(chunk);
+                        heap = Some(out);
+                    }
+                };
                 for part in parts {
                     let value = self.eval(part, false)?;
-                    if !value.is_null() {
-                        let text = match &value {
-                            Value::String(s) => s.to_string(),
-                            other => self.to_string_or_empty(other)?,
-                        };
-                        out.push_str(&text);
+                    match &value {
+                        Value::Null => {}
+                        Value::String(s) => append(s),
+                        Value::Bool(b) if short_ok => append(if *b { "true" } else { "false" }),
+                        Value::Int(i) if short_ok => {
+                            let mut buf = [0u8; 20];
+                            append(crate::context::format_i64(*i, &mut buf));
+                        }
+                        Value::Double(d) if short_ok => {
+                            let mut buf = [0u8; 32];
+                            append(scribra_syntax::numfmt::write_f64(*d, &mut buf));
+                        }
+                        Value::Float(f) if short_ok => {
+                            let mut buf = [0u8; 32];
+                            append(scribra_syntax::numfmt::write_f32(*f, &mut buf));
+                        }
+                        other => {
+                            let text = self.to_string_or_empty(other)?;
+                            append(&text);
+                        }
                     }
                 }
-                Ok(Value::from(out))
+                Ok(match heap {
+                    Some(out) => Value::from(out),
+                    None => Value::from(std::str::from_utf8(&stack[..slen]).unwrap_or_default()),
+                })
             }
             ExprKind::Interpolation(inner) => self.eval(inner, false),
             ExprKind::Function(decl) => Ok(Value::Function(Function::script(decl.clone()))),
@@ -905,25 +1031,24 @@ impl Context<'_> {
 
     fn eval_binary<'e>(&mut self, b: &'e BinaryExpr, span: Span, pipe: &mut Pipe<'e>) -> Result<Value> {
         let _ = span;
-        let plain = Mode { level: 0, alias: false };
-        let left = self.eval_mode(&b.left, plain, pipe)?;
+        let left = self.eval_leaf(&b.left, pipe)?;
         match b.op {
             BinaryOp::And => {
                 if !convert::to_bool(&left) {
                     return Ok(Value::Bool(false));
                 }
-                let right = self.eval_mode(&b.right, plain, pipe)?;
+                let right = self.eval_leaf(&b.right, pipe)?;
                 Ok(Value::Bool(convert::to_bool(&right)))
             }
             BinaryOp::Or => {
                 if convert::to_bool(&left) {
                     return Ok(Value::Bool(true));
                 }
-                let right = self.eval_mode(&b.right, plain, pipe)?;
+                let right = self.eval_leaf(&b.right, pipe)?;
                 Ok(Value::Bool(convert::to_bool(&right)))
             }
             op => {
-                let right = self.eval_mode(&b.right, plain, pipe)?;
+                let right = self.eval_leaf(&b.right, pipe)?;
                 ops::binary(self, b.op_span, op, b.left.span, left, b.right.span, right)
             }
         }
@@ -1134,6 +1259,19 @@ impl Context<'_> {
     /// (which follow the access options), and members of other values
     /// (`size`, dates) all go through [`Self::get_member`]'s general path.
     fn borrowed_member(&self, expr: &Expr) -> Option<Value> {
+        // Single-step `var.member` (the vast majority of accesses, e.g.
+        // `row.id`, `product.name`, `string.upcase`): skip the array build,
+        // reverse, and recursive walk.
+        if let ExprKind::Member(m) = &expr.kind
+            && let ExprKind::Variable(root) = &m.target.kind
+        {
+            let name = &*m.member.name;
+            return self
+                .with_variable(root, |scope, value| get_single_member(self, value, name, scope))
+                .ok()
+                .flatten()
+                .flatten();
+        }
         const MAX_STEPS: usize = 8;
         let mut names: [&str; MAX_STEPS] = [""; MAX_STEPS];
         let mut count = 0;
@@ -1195,6 +1333,16 @@ impl Context<'_> {
     }
 
     fn get_index(&mut self, i: &IndexExpr, mode: Mode, set: Option<Value>) -> Result<Value> {
+        // Fast path for `$0`, `$1`, ...: read directly from the current
+        // script-function frame's pending arguments without materializing `$`.
+        if set.is_none()
+            && let ExprKind::Variable(v) = &i.target.kind
+            && v.is_arguments()
+            && let ExprKind::Literal(Literal::Int(idx)) = &i.index.kind
+            && let Some(val) = self.fast_local_arg(*idx)
+        {
+            return Ok(val);
+        }
         let setter = set.is_some();
         let target = self.get_path(&i.target, mode, &mut Pipe::new())?;
         let target_text = || expr_to_string(&i.target);
@@ -1416,11 +1564,22 @@ impl Context<'_> {
         let all_len = args.len() + usize::from(has_pipe);
         if let FunctionKind::Host(host) = &*function.0
             && host.signature.var_params == VarParams::None
-            && host.signature.params.len() == all_len
-            && all_len <= 16
+            && all_len >= function.required_count()
+            && all_len <= host.signature.params.len()
+            && host.signature.params.len() <= 16
             && all().all(is_positional)
         {
             return self.call_host_positional(caller, function, &host.signature, pipe_from, args, pipe_rest, call_span);
+        }
+        if let FunctionKind::Script { decl } = &*function.0
+            && let Some(params) = &decl.params
+            && function.var_params() == VarParams::None
+            && all_len >= function.required_count()
+            && all_len <= params.len()
+            && params.len() <= 16
+            && all().all(is_positional)
+        {
+            return self.call_script_positional(caller, function, decl, params, pipe_from, args, pipe_rest, call_span);
         }
         let param_count = function.param_count();
         let var_params = function.var_params();
@@ -1560,7 +1719,50 @@ impl Context<'_> {
             values.push(converted);
             spans.push(argument.span);
         }
+        for param in &signature.params[values.len()..] {
+            values.push(param.default.clone().unwrap_or(Value::Null));
+            spans.push(call_span);
+        }
         let result = self.call_with_values(caller, function, values, spans, None, call_span);
+        self.flow = Flow::None;
+        result
+    }
+
+    /// Positional fast path for script functions (`func add(a, b)`): skips
+    /// named-argument bookkeeping, bitmasks, `Vec::resize`, and `convert_arg`
+    /// (script parameters are always `ParamKind::Any`).
+    #[allow(clippy::too_many_arguments)]
+    fn call_script_positional<'e>(
+        &mut self,
+        caller: Caller<'e>,
+        function: &Function,
+        decl: &Arc<FunctionDecl>,
+        params: &[Param],
+        pipe_from: Option<&'e Expr>,
+        args: &'e [Expr],
+        pipe_rest: &mut Pipe<'e>,
+        call_span: Span,
+    ) -> Result<Value> {
+        let count = params.len();
+        let (mut values, mut spans) = self.take_arg_buffers(count);
+        for (position, argument) in pipe_from.into_iter().chain(args.iter()).enumerate() {
+            let value = if position == 0 && pipe_from.is_some() {
+                self.eval_mode(argument, Mode { level: 0, alias: false }, pipe_rest)?
+            } else {
+                self.eval_arg(argument)?
+            };
+            values.push(value);
+            spans.push(argument.span);
+        }
+        for i in values.len()..count {
+            values.push(function.param_default(i).unwrap_or(Value::Null));
+            spans.push(call_span);
+        }
+        let block = self.block_delegates.pop();
+        let caller_span = caller.span();
+        self.enter_recursive(caller_span, &|| caller.display())?;
+        let result = self.invoke_script(function, decl, values, spans, None, block);
+        self.exit_recursive();
         self.flow = Flow::None;
         result
     }
@@ -1743,8 +1945,11 @@ impl Context<'_> {
                 self.return_arg_buffers(values, spans);
                 result
             }
-            FunctionKind::Script { decl } => self.invoke_script(function, decl, values, named, block),
-            FunctionKind::Block { .. } => Ok(Value::Null),
+            FunctionKind::Script { decl } => self.invoke_script(function, decl, values, spans, named, block),
+            FunctionKind::Block { .. } => {
+                self.return_arg_buffers(values, spans);
+                Ok(Value::Null)
+            }
         };
         self.exit_recursive();
         result
@@ -1758,11 +1963,18 @@ impl Context<'_> {
         function: &Function,
         decl: &Arc<FunctionDecl>,
         values: Vec<Value>,
+        spans: Vec<Span>,
         named: Option<Object>,
         block: Option<Function>,
     ) -> Result<Value> {
-        let vars = decl.params.as_ref().map(|_| Object::new());
-        self.push_function(vars.clone(), !decl.is_anonymous());
+        let vars = decl.params.as_ref().map(|params| {
+            let obj = self.take_vars_object();
+            for (i, param) in params.iter().enumerate() {
+                let _ = obj.set_shared(&param.name.name, values.get(i).cloned().unwrap_or_default(), false);
+            }
+            obj
+        });
+        self.push_function_with_args(vars, !decl.is_anonymous(), values, spans, named, block);
         // a function called from its own file (the usual case) keeps the
         // current source: no reference count to touch
         let previous_source =
@@ -1772,25 +1984,6 @@ impl Context<'_> {
                 && name.scope == VariableScope::Local
             {
                 self.set_variable(name, Value::Function(function.clone()), false)?;
-            }
-            // parameters first, so the values then move into `$`
-            if let (Some(vars), Some(params)) = (&vars, &decl.params) {
-                for (i, param) in params.iter().enumerate() {
-                    let _ = vars.set_shared(&param.name.name, values.get(i).cloned().unwrap_or_default(), false);
-                }
-            }
-            let arguments = self.new_array(values);
-            if let Some(named) = &named {
-                for (k, v) in named.entries() {
-                    let _ = arguments.set_member(&k, v);
-                }
-            }
-            arguments.set_readonly(true);
-            let args_var = self.special_variable(false, decl.span);
-            self.set_variable(&args_var, Value::Array(arguments), true)?;
-            if let Some(block) = block {
-                let block_var = self.special_variable(true, decl.span);
-                self.set_variable(&block_var, Value::Function(block), true)?;
             }
             match &decl.body {
                 FunctionBody::Block(body) => self.eval_block(body),
@@ -1802,6 +1995,21 @@ impl Context<'_> {
         }
         self.pop_function();
         result.map_err(|e| e.in_source(&decl.source))
+    }
+}
+
+/// Single-step member lookup (see `Context::borrowed_member`).
+#[inline]
+fn get_single_member(ctx: &Context<'_>, value: &Value, name: &str, scope: Option<&Object>) -> Option<Value> {
+    let Value::Object(object) = value else { return None };
+    if let Some(member) = object.host_member(name) {
+        return member;
+    }
+    let hint = ctx.member_hint(name);
+    match object.sealed_get_hinted(name, hint) {
+        Some(member) => member.cloned(),
+        None if scope.is_some_and(|s| object.ptr_eq(s)) => None,
+        None => object.get_hinted(name, hint),
     }
 }
 
@@ -2212,5 +2420,28 @@ impl LoopWindow {
             }
             _ => false,
         }
+    }
+}
+
+/// The function a statement calls last: the end of a pipe chain or the
+/// target of a call. A bare name or member counts (`{{ f }}` calls `f`).
+fn final_callee(e: &Expr) -> Option<&Expr> {
+    match &e.kind {
+        ExprKind::Pipe(p) => final_callee(&p.to),
+        ExprKind::Call(c) => Some(&c.target),
+        ExprKind::Nested(inner) => final_callee(inner),
+        ExprKind::Variable(_) | ExprKind::Member(_) => Some(e),
+        _ => None,
+    }
+}
+
+/// Whether `callee` names `name`: `f` or `ns.f`.
+fn callee_is(callee: &Expr, name: &str) -> bool {
+    match (&callee.kind, name.rsplit_once('.')) {
+        (ExprKind::Variable(v), None) => *v.name == *name,
+        (ExprKind::Member(m), Some((ns, member))) => {
+            *m.member.name == *member && matches!(&m.target.kind, ExprKind::Variable(v) if *v.name == *ns)
+        }
+        _ => false,
     }
 }

@@ -21,7 +21,10 @@ fn main() {
         concurrent(&engine);
         return;
     }
-    println!("{:<34} {:>8} {:>11} {:>11} {:>11} {:>11}", "workload", "samples", "p50", "p95", "p99", "max");
+    println!(
+        "{:<34} {:>8} {:>11} {:>11} {:>11} {:>11} {:>11}",
+        "workload", "samples", "mean", "p50", "p95", "p99", "max"
+    );
     for w in workloads() {
         if filter.as_deref().is_some_and(|f| !w.id().contains(f)) {
             continue;
@@ -37,16 +40,21 @@ fn main() {
         let each = start.elapsed() / warm;
         let n = (TARGET.as_nanos() / each.as_nanos().max(1)).clamp(50, 100_000) as usize;
         let mut samples = Vec::with_capacity(n);
+        let mut total_ns: u128 = 0;
         for _ in 0..n {
             let t = Instant::now();
             black_box(template.render_value(&w.model).unwrap());
-            samples.push(t.elapsed());
+            let dt = t.elapsed();
+            total_ns += dt.as_nanos();
+            samples.push(dt);
         }
         samples.sort_unstable();
+        let mean = Duration::from_nanos((total_ns / n as u128) as u64);
         println!(
-            "{:<34} {:>8} {:>11} {:>11} {:>11} {:>11}",
+            "{:<34} {:>8} {:>11} {:>11} {:>11} {:>11} {:>11}",
             w.id(),
             n,
+            fmt_duration(mean),
             fmt_duration(percentile(&samples, 0.50)),
             fmt_duration(percentile(&samples, 0.95)),
             fmt_duration(percentile(&samples, 0.99)),

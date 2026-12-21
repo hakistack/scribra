@@ -125,3 +125,27 @@ pub(crate) fn namespace() -> Object {
     });
     ns.finish()
 }
+
+/// Adds `html.raw` to the `html` namespace of `builtins` (ADR 0028). It is a
+/// Scribra extension, not a Scriban builtin, so only engines with
+/// `auto_escape` have it: elsewhere the namespace lists exactly Scriban's.
+pub(crate) fn add_raw(builtins: &Object) {
+    let Some(Value::Object(html)) = builtins.get("html") else { return };
+    let ns = Ns::new("html");
+    // the value as markup, unencoded under `auto_escape`; like `sb-raw`, it
+    // needs the `raw_html` capability
+    ns.add("raw", &[req("text", ParamKind::Any)], |ctx, args| {
+        if !ctx.environment().capabilities.raw_html {
+            return Err(scribra_runtime::RuntimeError::with_kind(
+                scribra_runtime::ErrorKind::Permission,
+                args.span(),
+                "Unescaped HTML output (`html.raw`) requires the `raw_html` capability.",
+            ));
+        }
+        Ok(args.get(0).clone())
+    });
+    if let Some(raw) = ns.finish().get("raw") {
+        html.insert("raw", raw);
+        html.set_member_readonly("raw", true);
+    }
+}

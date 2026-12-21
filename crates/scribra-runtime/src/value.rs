@@ -1424,6 +1424,22 @@ impl Object {
         Some(host.member(name))
     }
 
+    /// Calls `f` for each `(key, value)` of a sealed object without taking a
+    /// lock or copying its entries. Returns `None` when the object is not
+    /// sealed.
+    pub fn for_each_sealed<E>(
+        &self,
+        mut f: impl FnMut(&Arc<str>, &Value) -> std::result::Result<(), E>,
+    ) -> Option<std::result::Result<(), E>> {
+        let data = self.0.sealed()?;
+        for (k, slot) in data.map.iter() {
+            if let Err(e) = f(k, &slot.value) {
+                return Some(Err(e));
+            }
+        }
+        Some(Ok(()))
+    }
+
     /// Number of members.
     pub fn len(&self) -> usize {
         self.0.read().map.len()
@@ -1677,6 +1693,26 @@ impl Object {
         data.map = Members::default();
         data.version += 1;
         self.0.touch();
+    }
+
+    /// `true` when this handle is the sole owner of an unsealed object (safe
+    /// to recycle in a per-render pool).
+    #[inline]
+    pub(crate) fn is_unique(&self) -> bool {
+        !self.0.is_sealed() && Arc::strong_count(&self.0) == 1 && Arc::weak_count(&self.0) == 0
+    }
+
+    /// Resets a uniquely-owned object for reuse in a per-render pool, keeping
+    /// its small-vector capacity so the next function call allocates nothing.
+    pub(crate) fn clear_for_reuse(&self) {
+        let mut data = self.0.write();
+        match &mut data.map {
+            Members::Small(v) => v.clear(),
+            _ => data.map = Members::default(),
+        }
+        data.readonly = false;
+        data.version = 0;
+        self.0.stamp.store(0, Ordering::Release);
     }
 
     /// Modification counter: changes when a member is added or removed,

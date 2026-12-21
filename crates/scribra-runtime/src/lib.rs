@@ -7,6 +7,7 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+mod bridge;
 pub mod context;
 pub mod convert;
 pub mod error;
@@ -22,18 +23,23 @@ pub mod ops;
 pub mod output;
 #[cfg(feature = "serde")]
 mod serde_impl;
+pub mod task;
 pub mod time;
 pub mod value;
 
 pub use context::{Clock, Context, DateFormatter, Environment, Flow};
 pub use error::{ErrorKind, Result, RuntimeError};
-pub use function::{Args, FromValue, Function, IntoFunction, IntoResult, ParamInfo, ParamKind, Signature, VarParams};
+pub use function::{
+    Args, Effects, FromValue, Function, IntoAsyncFunction, IntoFunction, IntoResult, ParamInfo, ParamKind, Signature,
+    VarParams,
+};
 pub use host::{HostData, HostValue};
-pub use include::{IncludeCache, include_function, include_join_function};
+pub use include::{IncludeCache, include_function, include_join_function, load_template};
 pub use interp::{builtin_member_names, datetime_member, timespan_member};
 pub use limits::{CancellationToken, Capabilities, Limits, Options};
-pub use loader::{IncludeRequest, MemoryLoader, TemplateLoader};
+pub use loader::{AsyncTemplateLoader, CachePolicy, IncludeRequest, MemoryLoader, TemplateLoader};
 pub use output::{FmtOutput, IoOutput, Output};
 pub use scribra_syntax::Span;
+pub use task::{AsyncRun, BoxFuture, RenderTask};
 pub use time::{DateTime, TimeSpan};
 pub use value::{Array, Object, Range, ReadOnlyError, Value};

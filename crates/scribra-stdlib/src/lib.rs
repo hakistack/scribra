@@ -49,6 +49,11 @@ pub fn builtins() -> Object {
     root
 }
 
+/// Adds the builtins of `auto_escape` (`html.raw`, ADR 0028) to `builtins`.
+pub fn install_auto_escape(builtins: &Object) {
+    html::add_raw(builtins);
+}
+
 /// Installs the builtins and the date formatter into an environment.
 pub fn install(env: &mut Environment) {
     env.builtins = builtins();

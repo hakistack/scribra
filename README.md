@@ -128,7 +128,8 @@ fn main() -> scribra::Result<()> {
 ```
 
 There are more examples in [`crates/scribra/examples`](crates/scribra/examples):
-`basic`, `serde`, `engine`, `expression`, `script` and `host_function`. To run one:
+`basic`, `serde`, `engine`, `expression`, `script`, `host_function` and
+`async`. To run one:
 
 ```sh
 cargo run -p scribra --example basic
@@ -142,6 +143,34 @@ cargo run -p scribra --example basic
 | `stdlib` | ✅ | The builtin functions |
 | `fs` | | `FileSystemLoader` for `include`, limited to explicit roots |
 | `html` | | [HTML mode](docs/html-mode.md): `Template::parse_html`, `Engine::compile_html` |
+| `async` | | Asynchronous rendering: async host functions and loaders, `render_async`, with any executor |
+
+### Render asynchronously
+
+With the `async` feature, host functions and template loaders can be
+asynchronous. The render returns a future that works with any executor
+(tokio, async-std, smol, ...) and on WASM, and dropping it cancels the
+render. It runs on the caller's thread, with no thread handoff; calls to
+functions declared pure run concurrently, so a loop of lookups waits about
+once instead of once per item:
+
+```rust,ignore
+let engine = Engine::builder()
+    // a read: may run ahead of time and concurrently
+    .pure_async_function("find_user", |id: i64| async move { db.find_user(id).await })
+    // a side effect: runs exactly once, in template order
+    .async_function("log_view", |id: i64| async move { audit.log(id).await })
+    .async_loader(MyObjectStoreLoader::new())
+    .build();
+let template = engine.get_template_async("profile").await?;
+let html = template.render_async(&context! { id: 7 }).await?;
+```
+
+Templates rendered by name (`Engine::get_template`) and included templates
+share one cache of compiled templates, kept current for every loader
+([ADR 0026](docs/decisions/0026-loader-cache-policies-and-get-template.md)).
+The design of asynchronous rendering is in
+[ADR 0027](docs/decisions/0027-async-rendering-by-replay.md).
 
 ## HTML mode
 
@@ -273,7 +302,7 @@ namespaces.
 - [ ] HTML components and model types
 - [ ] Liquid frontend
 - [ ] Bytecode VM
-- [ ] Async rendering
+- [x] Async rendering and compiled-template caching
 - [ ] LSP and WASM bindings
 
 See the [implementation status](docs/implementation-status.md) and the

@@ -321,12 +321,64 @@ fn apply_offset(date: DateTime, offset_minutes: Option<i64>) -> Option<DateTime>
     }
 }
 
+/// Zero-allocation fast path for ISO-8601 dates: `YYYY-MM-DD`,
+/// `YYYY-MM-DD HH:MM`, `YYYY-MM-DD HH:MM:SS`, `YYYY-MM-DDTHH:MM:SS` (with
+/// optional trailing `Z`).
+fn parse_iso_fast(text: &str) -> Option<DateTime> {
+    let b = text.as_bytes();
+    let len = b.len();
+    if len < 10 || b[4] != b'-' || b[7] != b'-' {
+        return None;
+    }
+    let d4 = |s: &[u8]| -> Option<i64> {
+        if s.iter().all(u8::is_ascii_digit) {
+            Some(
+                i64::from(s[0] - b'0') * 1000
+                    + i64::from(s[1] - b'0') * 100
+                    + i64::from(s[2] - b'0') * 10
+                    + i64::from(s[3] - b'0'),
+            )
+        } else {
+            None
+        }
+    };
+    let d2 = |s: &[u8]| -> Option<i64> {
+        if s[0].is_ascii_digit() && s[1].is_ascii_digit() {
+            Some(i64::from(s[0] - b'0') * 10 + i64::from(s[1] - b'0'))
+        } else {
+            None
+        }
+    };
+    let year = d4(&b[0..4])?;
+    let month = d2(&b[5..7])?;
+    let day = d2(&b[8..10])?;
+    if len == 10 {
+        return build(year, month, day, 0, 0, 0, 0);
+    }
+    if !matches!(b[10], b' ' | b'T' | b't') {
+        return None;
+    }
+    let rest = if b[len - 1] == b'Z' || b[len - 1] == b'z' { &b[11..len - 1] } else { &b[11..] };
+    let (h, m, s) = match rest.len() {
+        5 if rest[2] == b':' => (d2(&rest[0..2])?, d2(&rest[3..5])?, 0),
+        8 if rest[2] == b':' && rest[5] == b':' => (d2(&rest[0..2])?, d2(&rest[3..5])?, d2(&rest[6..8])?),
+        _ => return None,
+    };
+    if h > 23 || m > 59 || s > 59 {
+        return None;
+    }
+    build(year, month, day, h, m, s, 0)
+}
+
 /// `DateTime.TryParse` (approximation of the .NET heuristics).
 pub(crate) fn parse(text: &str, culture: &Culture, today: DateTime) -> Option<DateTime> {
     let text = text.trim();
     // A date never starts with a sign (`-2.5` is not a date for .NET).
     if text.starts_with(['-', '+']) {
         return None;
+    }
+    if let Some(dt) = parse_iso_fast(text) {
+        return Some(dt);
     }
     let tokens = tokenize(text);
     let mut numbers: Vec<(i64, usize)> = Vec::new();

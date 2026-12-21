@@ -44,6 +44,9 @@ pub use scribra_runtime::{
     HostData, HostValue, IncludeCache, IntoFunction, IntoResult, Limits, MemoryLoader, Object, Options, Output,
     ParamInfo, ParamKind, Range, RuntimeError, Signature, TemplateLoader, TimeSpan, Value, VarParams,
 };
+pub use scribra_runtime::{
+    AsyncRun, AsyncTemplateLoader, BoxFuture, CachePolicy, Effects, IntoAsyncFunction, RenderTask,
+};
 pub use scribra_syntax::{
     self as syntax, Diagnostic, Diagnostics, Language, ParserOptions, ScriptMode, SourceFile, Span,
 };
@@ -114,6 +117,28 @@ impl EngineBuilder {
         self
     }
 
+    /// HTML-encodes what `{{ }}` statements of text templates write
+    /// (ADR 0028): `{{ name }}` writes `&lt;b&gt;` for `<b>`. A statement
+    /// ending in a markup function (`html.raw`, `html.escape`, or one added
+    /// with [`Self::markup_function`]) is written as is.
+    pub fn auto_escape(mut self, escape: bool) -> Self {
+        self.env.options.auto_escape = escape;
+        self
+    }
+
+    /// Marks the function `name` (`f`, or `ns.f` for a namespace member)
+    /// as returning markup: under [`Self::auto_escape`], a statement that
+    /// ends in a call to it is not encoded. Register the function itself
+    /// with [`Self::function`].
+    pub fn markup_function(mut self, name: &str) -> Self {
+        let mut names = self.env.options.markup_functions.to_vec();
+        if !names.iter().any(|n| **n == *name) {
+            names.push(Arc::from(name));
+        }
+        self.env.options.markup_functions = names.into();
+        self
+    }
+
     /// Replaces the behavior options.
     pub fn options(mut self, options: Options) -> Self {
         self.env.options = options;
@@ -132,19 +157,33 @@ impl EngineBuilder {
         self
     }
 
-    /// Sets the loader used by `include`.
+    /// Sets the loader used by `include` and [`Engine::get_template`]
+    /// (replacing any asynchronous loader).
     pub fn loader(mut self, loader: impl TemplateLoader + 'static) -> Self {
         self.env.loader = Some(Arc::new(loader));
+        self.env.async_loader = None;
         self
     }
 
-    /// How many compiled included templates the engine keeps across renders
-    /// (default [`DEFAULT_INCLUDE_CACHE`]; `0` turns the cache off).
+    /// Sets an asynchronous loader (replacing any synchronous one). Only
+    /// asynchronous renders can include templates through it (ADR 0025).
+    #[cfg(feature = "async")]
+    pub fn async_loader(mut self, loader: impl AsyncTemplateLoader + 'static) -> Self {
+        self.env.async_loader = Some(Arc::new(loader));
+        self.env.loader = None;
+        self
+    }
+
+    /// How many compiled templates the engine keeps across renders, for
+    /// `include` and [`Engine::get_template`] (default
+    /// [`DEFAULT_INCLUDE_CACHE`]; `0` turns the cache off).
     ///
-    /// The cache is used only when the loader declares that its content
-    /// never changes ([`TemplateLoader::is_immutable`]), as
-    /// [`MemoryLoader`] does. Otherwise every render loads and parses the
-    /// templates it includes, as before.
+    /// The loader's [`CachePolicy`] keeps the cache current (ADR 0026): an
+    /// immutable loader ([`MemoryLoader`]) is never asked again, a loader
+    /// with fingerprints (`FileSystemLoader` by default) is asked for the
+    /// fingerprint, and any other loader loads
+    /// the text again and the compiled template is reused when the text is
+    /// unchanged.
     pub fn include_cache(mut self, capacity: usize) -> Self {
         self.include_cache = capacity;
         self
@@ -204,6 +243,15 @@ impl EngineBuilder {
         self.global(name, Value::Function(function))
     }
 
+    /// Registers a pure synchronous host function ([`Effects::Pure`]): an
+    /// asynchronous render may call it again in a later pass and while
+    /// speculating, instead of recording its result. Synchronous renders
+    /// treat it like [`Self::function`].
+    pub fn pure_function<M>(self, name: &str, f: impl IntoFunction<M>) -> Self {
+        let function = f.into_function(name).with_effects(Effects::Pure);
+        self.global(name, Value::Function(function))
+    }
+
     /// Registers a host function with an explicit signature (named and
     /// optional parameters, conversions) and full access to the context.
     pub fn raw_function(
@@ -216,8 +264,104 @@ impl EngineBuilder {
         self.global(name, Value::Function(function))
     }
 
+    /// Registers an asynchronous host function from a closure returning a
+    /// `Send` future (ADR 0025). Templates call it like any function, but
+    /// only asynchronous renders ([`Template::render_value_async`] and the other
+    /// `*_async` methods) can: a synchronous render fails with an error.
+    ///
+    /// ```
+    /// # #[cfg(feature = "stdlib")] {
+    /// use scribra::{Engine, Value};
+    ///
+    /// let engine = Engine::builder()
+    ///     .async_function("fetch_name", |id: i64| async move { format!("user {id}") })
+    ///     .build();
+    /// let template = engine.compile("{{ fetch_name 7 }}")?;
+    /// let task = template.render_value_async(&Value::Null);
+    /// # let output = block_on(task)?;
+    /// # assert_eq!(output, "user 7");
+    /// # fn block_on<F: std::future::Future>(f: F) -> F::Output {
+    /// #     struct W(std::thread::Thread);
+    /// #     impl std::task::Wake for W { fn wake(self: std::sync::Arc<Self>) { self.0.unpark() } }
+    /// #     let waker = std::sync::Arc::new(W(std::thread::current())).into();
+    /// #     let mut cx = std::task::Context::from_waker(&waker);
+    /// #     let mut f = std::pin::pin!(f);
+    /// #     loop { if let std::task::Poll::Ready(v) = f.as_mut().poll(&mut cx) { return v } std::thread::park() }
+    /// # }
+    /// # }
+    /// # Ok::<(), scribra::Error>(())
+    /// ```
+    #[cfg(feature = "async")]
+    pub fn async_function<M>(self, name: &str, f: impl IntoAsyncFunction<M>) -> Self {
+        let function = f.into_async_function(name, Effects::Impure);
+        self.global(name, Value::Function(function))
+    }
+
+    /// Registers a pure asynchronous host function ([`Effects::Pure`]):
+    /// same arguments, same result during a render, and no side effect that
+    /// matters (a lookup, a query). An asynchronous render may then start
+    /// calls to it ahead of time and run them concurrently, possibly with
+    /// arguments it ends up not using, and shares one result between
+    /// identical calls (ADR 0027). Use [`Self::async_function`] for
+    /// anything with side effects.
+    ///
+    /// ```
+    /// # #[cfg(feature = "stdlib")] {
+    /// use scribra::{Engine, context};
+    ///
+    /// let engine = Engine::builder()
+    ///     .pure_async_function("price_of", |sku: String| async move { sku.len() as i64 * 10 })
+    ///     .build();
+    /// // the three lookups run concurrently
+    /// let template = engine.compile("{{ for s in skus }}{{ price_of s }} {{ end }}")?;
+    /// let task = template.render_async(&context! { skus: ["a", "bb", "ccc"] });
+    /// # let output = block_on(task)?;
+    /// # assert_eq!(output, "10 20 30 ");
+    /// # fn block_on<F: std::future::Future>(f: F) -> F::Output {
+    /// #     struct W(std::thread::Thread);
+    /// #     impl std::task::Wake for W { fn wake(self: std::sync::Arc<Self>) { self.0.unpark() } }
+    /// #     let waker = std::sync::Arc::new(W(std::thread::current())).into();
+    /// #     let mut cx = std::task::Context::from_waker(&waker);
+    /// #     let mut f = std::pin::pin!(f);
+    /// #     loop { if let std::task::Poll::Ready(v) = f.as_mut().poll(&mut cx) { return v } std::thread::park() }
+    /// # }
+    /// # }
+    /// # Ok::<(), scribra::Error>(())
+    /// ```
+    #[cfg(feature = "async")]
+    pub fn pure_async_function<M>(self, name: &str, f: impl IntoAsyncFunction<M>) -> Self {
+        let function = f.into_async_function(name, Effects::Pure);
+        self.global(name, Value::Function(function))
+    }
+
+    /// Registers an asynchronous host function with an explicit signature:
+    /// `f` binds the arguments with full access to the context and returns
+    /// the future computing the result.
+    #[cfg(feature = "async")]
+    pub fn raw_async_function(
+        self,
+        name: &str,
+        signature: Signature,
+        f: impl Fn(&mut Context<'_>, &mut Args) -> Result<BoxFuture<Result<Value>>> + Send + Sync + 'static,
+    ) -> Self {
+        let function = Function::host_async(name, signature, Effects::Impure, f);
+        self.global(name, Value::Function(function))
+    }
+
+    /// Registers any function value under `name`, for full control (for
+    /// example a [`Function::host_async`] declared [`Effects::Pure`], or a
+    /// [`Function::host`] with [`Function::with_effects`]).
+    pub fn function_value(self, name: &str, function: Function) -> Self {
+        self.global(name, Value::Function(function))
+    }
+
     /// Builds the engine.
     pub fn build(self) -> Engine {
+        // `html.raw` exists only with auto-escape (ADR 0028)
+        #[cfg(feature = "stdlib")]
+        if self.env.options.auto_escape {
+            scribra_stdlib::install_auto_escape(&self.env.builtins);
+        }
         // the builtins' names are fixed: faster lookups (see Object::seal_trusted_names)
         self.env.builtins.seal_trusted_names();
         for value in self.env.builtins.values() {
@@ -237,7 +381,7 @@ impl EngineBuilder {
         // after `seal_trusted_names`, which rehashes the maps
         Value::Object(self.env.builtins.clone()).seal();
         let mut env = self.env;
-        if self.include_cache > 0 && env.loader.as_ref().is_some_and(|loader| loader.is_immutable()) {
+        if self.include_cache > 0 && (env.loader.is_some() || env.async_loader.is_some()) {
             env.include_cache = Some(Arc::new(IncludeCache::new(self.include_cache)));
         }
         Engine { env: Arc::new(env), globals: self.globals, parser: self.parser }
@@ -256,6 +400,62 @@ impl Engine {
     pub fn clear_include_cache(&self) {
         if let Some(cache) = &self.env.include_cache {
             cache.clear();
+        }
+    }
+
+    /// Drops the compiled template of one resolved path from the engine's
+    /// cache (see [`EngineBuilder::include_cache`]).
+    pub fn invalidate_template(&self, path: &str) {
+        if let Some(cache) = &self.env.include_cache {
+            cache.remove(path);
+        }
+    }
+
+    /// The template `name`, resolved and loaded by the engine's loader and
+    /// compiled once: later calls reuse the compiled template while the
+    /// loader's [`CachePolicy`] says it is current (ADR 0026). The cache is
+    /// the one `include` uses, so a template rendered by name and included
+    /// elsewhere is parsed once.
+    ///
+    /// The returned [`Template`] is a snapshot: it does not change when the
+    /// loader's content does. Call `get_template` again (it is cheap on a
+    /// hit) to pick up changes.
+    ///
+    /// Fails with an asynchronous loader: use `get_template_async` (with
+    /// the `async` feature).
+    ///
+    /// ```
+    /// use scribra::{Engine, MemoryLoader, Value};
+    ///
+    /// let engine = Engine::builder().loader(MemoryLoader::new().with("hello", "Hello!")).build();
+    /// let template = engine.get_template("hello")?;
+    /// assert_eq!(template.render_value(&Value::Null)?, "Hello!");
+    /// # Ok::<(), scribra::Error>(())
+    /// ```
+    pub fn get_template(&self, name: &str) -> Result<Template> {
+        let page = scribra_runtime::load_template(&self.env, name, None)?;
+        Ok(self.template_from_page(page))
+    }
+
+    /// Like [`Self::get_template`], for any loader: an asynchronous
+    /// loader's futures run on the caller's executor.
+    #[cfg(feature = "async")]
+    pub fn get_template_async(&self, name: &str) -> RenderTask<Result<Template>> {
+        let engine = self.clone();
+        let name = name.to_string();
+        RenderTask::new(move |run| {
+            let page = scribra_runtime::load_template(&engine.env, &name, Some(run))?;
+            Ok(engine.template_from_page(page))
+        })
+    }
+
+    fn template_from_page(&self, page: Arc<scribra_syntax::ast::Page>) -> Template {
+        Template {
+            engine: self.clone(),
+            size_hint: size_hint(&page),
+            page,
+            #[cfg(feature = "html")]
+            html_nodes: Arc::from([]),
         }
     }
 
@@ -298,13 +498,7 @@ impl Engine {
     /// include origin.
     pub fn compile_named(&self, name: &str, source: &str) -> Result<Template> {
         let page = self.parse(name, source, ScriptMode::Template)?;
-        Ok(Template {
-            engine: self.clone(),
-            size_hint: size_hint(&page),
-            page,
-            #[cfg(feature = "html")]
-            html_nodes: Arc::from([]),
-        })
+        Ok(self.template_from_page(page))
     }
 
     /// Compiles an HTML-mode template: valid HTML with `sb-*` directives
@@ -380,9 +574,18 @@ impl Engine {
                 // it keeps templates from mutating the caller's values and
                 // keeps render-owned collections (which are cleared when
                 // the render ends) out of host data.
-                for (k, v) in o.entries() {
-                    v.freeze();
-                    root.insert(k, v);
+                // Sealed models are already immutable: copy references directly
+                // without allocating an intermediate `Vec`.
+                if o.for_each_sealed::<()>(|k, v| {
+                    root.insert(Arc::clone(k), v.clone());
+                    Ok(())
+                })
+                .is_none()
+                {
+                    for (k, v) in o.entries() {
+                        v.freeze();
+                        root.insert(k, v);
+                    }
                 }
             }
             Value::Null => {}
@@ -519,12 +722,48 @@ impl Template {
         output: &mut dyn Output,
         cancel: Option<CancellationToken>,
     ) -> Result<()> {
+        self.render_with(model, output, cancel, None)
+    }
+
+    fn render_with<'o>(
+        &self,
+        model: &Value,
+        output: &'o mut dyn Output,
+        cancel: Option<CancellationToken>,
+        run: Option<&'o mut AsyncRun>,
+    ) -> Result<()> {
         let mut ctx = self.engine.new_context(model, Box::new(output))?;
-        if let Some(token) = cancel {
-            ctx.set_cancellation(token);
-        }
+        attach(&mut ctx, cancel, run);
         self.render_in(&mut ctx)?;
         ctx.flush()
+    }
+
+    /// Renders asynchronously with a model value (ADR 0027). The template
+    /// may call asynchronous host functions and include templates through
+    /// an asynchronous loader. The render runs inside the task's `poll`, on
+    /// the caller's executor and thread, and so do the host futures; pure
+    /// ones ([`EngineBuilder::pure_async_function`]) run concurrently.
+    /// Dropping the task cancels the render.
+    #[cfg(feature = "async")]
+    pub fn render_value_async(&self, model: &Value) -> RenderTask<Result<String>> {
+        let template = self.clone();
+        let model = model.clone();
+        RenderTask::new(move |run| {
+            let mut out = String::with_capacity(template.size_hint);
+            template.render_with(&model, &mut out, None, Some(run))?;
+            Ok(out)
+        })
+    }
+
+    /// Renders asynchronously with a serializable model (see
+    /// [`Self::render_value_async`]). The model is converted before the
+    /// task starts.
+    #[cfg(all(feature = "async", feature = "serde"))]
+    pub fn render_async<T: serde::Serialize + ?Sized>(&self, model: &T) -> RenderTask<Result<String>> {
+        match to_value(model) {
+            Ok(model) => self.render_value_async(&model),
+            Err(error) => RenderTask::ready(Err(error)),
+        }
     }
 
     /// Renders in an existing context (advanced: custom scopes, reuse).
@@ -550,8 +789,13 @@ impl Script {
     /// Evaluates with a model value and returns the value of the last
     /// statement (or of `ret`).
     pub fn evaluate_value(&self, model: &Value) -> Result<Value> {
+        self.evaluate_with(model, None)
+    }
+
+    fn evaluate_with(&self, model: &Value, run: Option<&mut AsyncRun>) -> Result<Value> {
         let mut sink = String::new();
         let mut ctx = self.engine.new_context(model, Box::new(&mut sink))?;
+        attach(&mut ctx, None, run);
         ctx.enable_output = false;
         ctx.reset_stack_base();
         let result = ctx.evaluate_page(&self.page)?;
@@ -573,9 +817,14 @@ impl Script {
 
     /// Runs the script writing its output (like rendering a template).
     pub fn run_value(&self, model: &Value) -> Result<String> {
+        self.run_with(model, None)
+    }
+
+    fn run_with(&self, model: &Value, run: Option<&mut AsyncRun>) -> Result<String> {
         let mut out = String::new();
         {
             let mut ctx = self.engine.new_context(model, Box::new(&mut out))?;
+            attach(&mut ctx, None, run);
             ctx.reset_stack_base();
             let result = ctx.evaluate_page(&self.page)?;
             if !result.is_null() {
@@ -583,6 +832,49 @@ impl Script {
             }
         }
         Ok(out)
+    }
+}
+
+#[cfg(feature = "async")]
+impl Script {
+    /// Evaluates asynchronously with a model value (see
+    /// [`Template::render_value_async`]).
+    pub fn evaluate_value_async(&self, model: &Value) -> RenderTask<Result<Value>> {
+        let script = self.clone();
+        let model = model.clone();
+        RenderTask::new(move |run| script.evaluate_with(&model, Some(run)))
+    }
+
+    /// Evaluates asynchronously with a serializable model.
+    #[cfg(feature = "serde")]
+    pub fn evaluate_async<T: serde::Serialize + ?Sized>(&self, model: &T) -> RenderTask<Result<Value>> {
+        match to_value(model) {
+            Ok(model) => self.evaluate_value_async(&model),
+            Err(error) => RenderTask::ready(Err(error)),
+        }
+    }
+
+    /// Evaluates asynchronously and deserializes the result.
+    #[cfg(feature = "serde")]
+    pub fn evaluate_as_async<R, T>(&self, model: &T) -> RenderTask<Result<R>>
+    where
+        R: serde::de::DeserializeOwned + Send + 'static,
+        T: serde::Serialize + ?Sized,
+    {
+        let model = match to_value(model) {
+            Ok(model) => model,
+            Err(error) => return RenderTask::ready(Err(error)),
+        };
+        let script = self.clone();
+        RenderTask::new(move |run| from_value(script.evaluate_with(&model, Some(run))?))
+    }
+
+    /// Runs the script asynchronously, writing its output (see
+    /// [`Self::run_value`]).
+    pub fn run_value_async(&self, model: &Value) -> RenderTask<Result<String>> {
+        let script = self.clone();
+        let model = model.clone();
+        RenderTask::new(move |run| script.run_with(&model, Some(run)))
     }
 }
 
@@ -611,6 +903,41 @@ impl Expression {
     }
 }
 
+#[cfg(feature = "async")]
+impl Expression {
+    /// Evaluates asynchronously with a model value.
+    pub fn evaluate_value_async(&self, model: &Value) -> RenderTask<Result<Value>> {
+        self.script.evaluate_value_async(model)
+    }
+
+    /// Evaluates asynchronously with a serializable model.
+    #[cfg(feature = "serde")]
+    pub fn evaluate_async<T: serde::Serialize + ?Sized>(&self, model: &T) -> RenderTask<Result<Value>> {
+        self.script.evaluate_async(model)
+    }
+
+    /// Evaluates asynchronously and deserializes the result.
+    #[cfg(feature = "serde")]
+    pub fn evaluate_as_async<R, T>(&self, model: &T) -> RenderTask<Result<R>>
+    where
+        R: serde::de::DeserializeOwned + Send + 'static,
+        T: serde::Serialize + ?Sized,
+    {
+        self.script.evaluate_as_async(model)
+    }
+}
+
+/// Sets a render's cancellation token and, for a pass of an asynchronous
+/// render, attaches its run.
+fn attach<'o>(ctx: &mut Context<'o>, cancel: Option<CancellationToken>, run: Option<&'o mut AsyncRun>) {
+    if let Some(token) = cancel {
+        ctx.set_cancellation(token);
+    }
+    if let Some(run) = run {
+        ctx.set_async(run);
+    }
+}
+
 const _: () = {
     const fn assert_send_sync<T: Send + Sync>() {}
     assert_send_sync::<Engine>();
@@ -618,6 +945,9 @@ const _: () = {
     assert_send_sync::<Script>();
     assert_send_sync::<Expression>();
     assert_send_sync::<Value>();
+    const fn assert_send<T: Send>() {}
+    assert_send::<RenderTask<Result<String>>>();
+    assert_send::<Error>();
 };
 
 /// The README's examples are compiled and run as doctests.

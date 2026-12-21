@@ -77,25 +77,117 @@ fn lower(text: &str) -> String {
     text.chars().map(lower_char).collect()
 }
 
+/// Builds a [`Value::String`] from a small formatted string without an
+/// intermediate heap `String` when `len <= 256` bytes.
+fn build_small_str(cap: usize, fill: impl FnOnce(&mut String)) -> Value {
+    let mut s = String::with_capacity(cap);
+    fill(&mut s);
+    Value::from(s)
+}
+
 /// `string.escape` of the reference engine.
 pub(crate) fn escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 2);
-    for c in text.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\u{7}' => out.push_str("\\a"),
-            '\u{8}' => out.push_str("\\b"),
-            '\t' => out.push_str("\\t"),
-            '\r' => out.push_str("\\r"),
-            '\u{b}' => out.push_str("\\v"),
-            '\u{c}' => out.push_str("\\f"),
-            '\n' => out.push_str("\\n"),
-            c if (c as u32) < 32 => out.push_str(&format!("\\x{:02x}", c as u32)),
-            c => out.push(c),
+    escape_into(text, &mut out);
+    out
+}
+
+fn needs_escape(text: &str) -> bool {
+    text.bytes().any(|b| b == b'"' || b == b'\\' || b < 32)
+}
+
+fn escape_into(text: &str, out: &mut String) {
+    let bytes = text.as_bytes();
+    let mut start = 0;
+    for (i, &b) in bytes.iter().enumerate() {
+        let esc = match b {
+            b'"' => Some("\\\""),
+            b'\\' => Some("\\\\"),
+            0x07 => Some("\\a"),
+            0x08 => Some("\\b"),
+            b'\t' => Some("\\t"),
+            b'\r' => Some("\\r"),
+            0x0b => Some("\\v"),
+            0x0c => Some("\\f"),
+            b'\n' => Some("\\n"),
+            0..=31 => None,
+            _ => continue,
+        };
+        if start < i {
+            out.push_str(&text[start..i]);
+        }
+        match esc {
+            Some(s) => out.push_str(s),
+            None => {
+                use std::fmt::Write as _;
+                let _ = write!(out, "\\x{:02x}", b);
+            }
+        }
+        start = i + 1;
+    }
+    if start < text.len() {
+        out.push_str(&text[start..]);
+    }
+}
+
+/// `value` (a string) escaped: the same value when nothing needs escaping.
+fn escape_to_value(value: Value) -> Value {
+    let text = opt_str(&value).unwrap_or("");
+    if !needs_escape(text) {
+        return value;
+    }
+    if text.len() <= 128 {
+        let mut buf = [0u8; 256];
+        let mut len = 0usize;
+        let mut ok = true;
+        let push = |buf: &mut [u8; 256], len: &mut usize, bytes: &[u8]| -> bool {
+            if *len + bytes.len() <= buf.len() {
+                buf[*len..*len + bytes.len()].copy_from_slice(bytes);
+                *len += bytes.len();
+                true
+            } else {
+                false
+            }
+        };
+        let bytes = text.as_bytes();
+        let mut start = 0;
+        for (i, &b) in bytes.iter().enumerate() {
+            let esc: &[u8] = match b {
+                b'"' => b"\\\"",
+                b'\\' => b"\\\\",
+                0x07 => b"\\a",
+                0x08 => b"\\b",
+                b'\t' => b"\\t",
+                b'\r' => b"\\r",
+                0x0b => b"\\v",
+                0x0c => b"\\f",
+                b'\n' => b"\\n",
+                0..=31 => {
+                    const HEX: &[u8; 16] = b"0123456789abcdef";
+                    let seq = [b'\\', b'x', HEX[(b >> 4) as usize], HEX[(b & 0x0f) as usize]];
+                    if !push(&mut buf, &mut len, &bytes[start..i]) || !push(&mut buf, &mut len, &seq) {
+                        ok = false;
+                        break;
+                    }
+                    start = i + 1;
+                    continue;
+                }
+                _ => continue,
+            };
+            if !push(&mut buf, &mut len, &bytes[start..i]) || !push(&mut buf, &mut len, esc) {
+                ok = false;
+                break;
+            }
+            start = i + 1;
+        }
+        if ok
+            && push(&mut buf, &mut len, &bytes[start..])
+            && let Ok(s) = std::str::from_utf8(&buf[..len])
+        {
+            return Value::from(s);
         }
     }
-    out
+    Value::from(escape(text))
 }
 
 fn escaped_len(text: &str) -> u64 {
@@ -357,15 +449,54 @@ pub(crate) fn namespace() -> scribra_runtime::Object {
         if limit > 0 && utf16_len(text) as u64 * 4 > limit {
             verify_len(ctx, args, escaped_len(text))?;
         }
-        Ok(Value::from(escape(text)))
+        Ok(escape_to_value(args.take(0)))
     });
     ns.add("append", &[req("text", Str), req("with", Str)], |ctx, args| {
         let (t, w) = (str_or_empty(args.get(0)), str_or_empty(args.get(1)));
         verify_len(ctx, args, (utf16_len(t) + utf16_len(w)) as u64)?;
-        Ok(Value::from(format!("{t}{w}")))
+        if w.is_empty() && matches!(args.get(0), Value::String(_)) {
+            return Ok(args.take(0));
+        }
+        if t.is_empty() && matches!(args.get(1), Value::String(_)) {
+            return Ok(args.take(1));
+        }
+        let total = t.len() + w.len();
+        if total <= 256 {
+            let mut buf = [0u8; 256];
+            buf[..t.len()].copy_from_slice(t.as_bytes());
+            buf[t.len()..total].copy_from_slice(w.as_bytes());
+            return Ok(Value::from(std::str::from_utf8(&buf[..total]).unwrap_or("")));
+        }
+        Ok(build_small_str(total, |s| {
+            s.push_str(t);
+            s.push_str(w);
+        }))
     });
     ns.add("capitalize", &[req("text", Str)], |_, args| {
         let text = str_or_empty(args.get(0));
+        if let Some(&first) = text.as_bytes().first()
+            && first.is_ascii()
+        {
+            if !first.is_ascii_lowercase() {
+                return Ok(if args.get(0).is_null() { Value::from("") } else { args.take(0) });
+            }
+            if text.len() <= 32 {
+                let mut buf = [0u8; 32];
+                buf[..text.len()].copy_from_slice(text.as_bytes());
+                buf[0] = first.to_ascii_uppercase();
+                return Ok(Value::from(std::str::from_utf8(&buf[..text.len()]).unwrap_or("")));
+            }
+            let mut buf = [0u8; 256];
+            if text.len() <= buf.len() {
+                buf[..text.len()].copy_from_slice(text.as_bytes());
+                buf[0] = first.to_ascii_uppercase();
+                return Ok(Value::from(std::str::from_utf8(&buf[..text.len()]).unwrap_or("")));
+            }
+            let mut s = String::with_capacity(text.len());
+            s.push(first.to_ascii_uppercase() as char);
+            s.push_str(&text[1..]);
+            return Ok(Value::from(s));
+        }
         let mut chars = text.chars();
         Ok(Value::from(match chars.next() {
             Some(first) if !first.is_uppercase() => {
@@ -374,7 +505,7 @@ pub(crate) fn namespace() -> scribra_runtime::Object {
                 out.push_str(chars.as_str());
                 out
             }
-            _ => return Ok(if args.get(0).is_null() { Value::from("") } else { args.get(0).clone() }),
+            _ => return Ok(if args.get(0).is_null() { Value::from("") } else { args.take(0) }),
         }))
     });
     ns.add("capitalizewords", &[req("text", Str)], |_, args| {
@@ -451,7 +582,23 @@ pub(crate) fn namespace() -> scribra_runtime::Object {
     ns.add("prepend", &[req("text", Str), req("by", Str)], |ctx, args| {
         let (t, b) = (str_or_empty(args.get(0)), str_or_empty(args.get(1)));
         verify_len(ctx, args, (utf16_len(t) + utf16_len(b)) as u64)?;
-        Ok(Value::from(format!("{b}{t}")))
+        if b.is_empty() && matches!(args.get(0), Value::String(_)) {
+            return Ok(args.take(0));
+        }
+        if t.is_empty() && matches!(args.get(1), Value::String(_)) {
+            return Ok(args.take(1));
+        }
+        let total = b.len() + t.len();
+        if total <= 256 {
+            let mut buf = [0u8; 256];
+            buf[..b.len()].copy_from_slice(b.as_bytes());
+            buf[b.len()..total].copy_from_slice(t.as_bytes());
+            return Ok(Value::from(std::str::from_utf8(&buf[..total]).unwrap_or("")));
+        }
+        Ok(build_small_str(total, |s| {
+            s.push_str(b);
+            s.push_str(t);
+        }))
     });
     ns.add("remove", &[req("text", Str), req("remove", Str)], |_, args| {
         let text = args.get(0).clone();
@@ -486,11 +633,23 @@ pub(crate) fn namespace() -> scribra_runtime::Object {
         if m.is_empty() {
             return Err(fail(args, "String cannot be of zero length. (Parameter 'oldValue')"));
         }
+        if !text.contains(m) {
+            return Ok(args.take(0));
+        }
         let limit = ctx.limits.limit_to_string as u64;
         if limit > 0 && utf16_len(r) > utf16_len(m) {
             let count = text.matches(m).count() as u64;
             let length = utf16_len(text) as u64 + count * (utf16_len(r) - utf16_len(m)) as u64;
             verify_len(ctx, args, length)?;
+        }
+        // Single-byte ASCII replacement into a stack buffer for short strings.
+        if text.len() <= 256 && m.len() == 1 && r.len() == 1 && m.is_ascii() && r.is_ascii() {
+            let mut buf = [0u8; 256];
+            let (from, to) = (m.as_bytes()[0], r.as_bytes()[0]);
+            for (dst, &src) in buf[..text.len()].iter_mut().zip(text.as_bytes()) {
+                *dst = if src == from { to } else { src };
+            }
+            return Ok(Value::from(std::str::from_utf8(&buf[..text.len()]).unwrap_or("")));
         }
         let result = text.replace(m, r);
         verify_len(ctx, args, utf16_len(&result) as u64)?;
@@ -569,18 +728,43 @@ pub(crate) fn namespace() -> scribra_runtime::Object {
     ns.add("truncate", &[req("text", Str), req("length", Int), opt("ellipsis", Str, Value::Null)], |_, args| {
         let text = str_or_empty(args.get(0));
         let length = int_arg(args.get(1));
-        let ellipsis = opt_str(args.get(2)).unwrap_or("...");
         if text.is_empty() {
             return Ok(Value::from(""));
         }
-        let units = to_utf16(text);
-        if units.len() as i64 > length {
+        if text.is_ascii() {
+            if text.len() as i64 <= length {
+                return Ok(args.take(0));
+            }
+            let ellipsis = opt_str(args.get(2)).unwrap_or("...");
             let keep = (length - utf16_len(ellipsis) as i64).max(0) as usize;
-            let mut out = from_utf16(&units[..keep.min(units.len())]);
+            let prefix = &text[..keep.min(text.len())];
+            let total = prefix.len() + ellipsis.len();
+            if total <= 32 {
+                let mut buf = [0u8; 32];
+                buf[..prefix.len()].copy_from_slice(prefix.as_bytes());
+                buf[prefix.len()..total].copy_from_slice(ellipsis.as_bytes());
+                return Ok(Value::from(std::str::from_utf8(&buf[..total]).unwrap_or("")));
+            }
+            if total <= 256 {
+                let mut buf = [0u8; 256];
+                buf[..prefix.len()].copy_from_slice(prefix.as_bytes());
+                buf[prefix.len()..total].copy_from_slice(ellipsis.as_bytes());
+                return Ok(Value::from(std::str::from_utf8(&buf[..total]).unwrap_or("")));
+            }
+            let mut out = String::with_capacity(total);
+            out.push_str(prefix);
             out.push_str(ellipsis);
             return Ok(Value::from(out));
         }
-        Ok(Value::from(text))
+        let ellipsis = opt_str(args.get(2)).unwrap_or("...");
+        if utf16_len(text) as i64 <= length {
+            return Ok(args.take(0));
+        }
+        let units = to_utf16(text);
+        let keep = (length - utf16_len(ellipsis) as i64).max(0) as usize;
+        let mut out = from_utf16(&units[..keep.min(units.len())]);
+        out.push_str(ellipsis);
+        Ok(Value::from(out))
     });
     ns.add("truncatewords", &[req("text", Str), req("count", Int), opt("ellipsis", Str, Value::Null)], |_, args| {
         let text = str_or_empty(args.get(0));
@@ -622,14 +806,48 @@ pub(crate) fn namespace() -> scribra_runtime::Object {
         pad_check(ctx, args, width)?;
         let text = str_or_empty(args.get(0));
         let pad = (width as usize).saturating_sub(utf16_len(text));
-        Ok(Value::from(format!("{}{}", " ".repeat(pad), text)))
+        if pad == 0 {
+            return Ok(if args.get(0).is_null() { Value::from("") } else { args.take(0) });
+        }
+        let total = pad + text.len();
+        if total <= 32 {
+            let mut buf = [b' '; 32];
+            buf[pad..total].copy_from_slice(text.as_bytes());
+            return Ok(Value::from(std::str::from_utf8(&buf[..total]).unwrap_or("")));
+        }
+        if total <= 256 {
+            let mut buf = [b' '; 256];
+            buf[pad..total].copy_from_slice(text.as_bytes());
+            return Ok(Value::from(std::str::from_utf8(&buf[..total]).unwrap_or("")));
+        }
+        Ok(build_small_str(total, |s| {
+            s.extend(std::iter::repeat_n(' ', pad));
+            s.push_str(text);
+        }))
     });
     ns.add("pad_right", &[req("text", Str), req("width", Int)], |ctx, args| {
         let width = int_arg(args.get(1));
         pad_check(ctx, args, width)?;
         let text = str_or_empty(args.get(0));
         let pad = (width as usize).saturating_sub(utf16_len(text));
-        Ok(Value::from(format!("{}{}", text, " ".repeat(pad))))
+        if pad == 0 {
+            return Ok(if args.get(0).is_null() { Value::from("") } else { args.take(0) });
+        }
+        let total = text.len() + pad;
+        if total <= 32 {
+            let mut buf = [b' '; 32];
+            buf[..text.len()].copy_from_slice(text.as_bytes());
+            return Ok(Value::from(std::str::from_utf8(&buf[..total]).unwrap_or("")));
+        }
+        if total <= 256 {
+            let mut buf = [b' '; 256];
+            buf[..text.len()].copy_from_slice(text.as_bytes());
+            return Ok(Value::from(std::str::from_utf8(&buf[..total]).unwrap_or("")));
+        }
+        Ok(build_small_str(total, |s| {
+            s.push_str(text);
+            s.extend(std::iter::repeat_n(' ', pad));
+        }))
     });
     ns.add("base64_encode", &[req("text", Str)], |ctx, args| {
         let text = str_or_empty(args.get(0));

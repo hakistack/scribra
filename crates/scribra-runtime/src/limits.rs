@@ -31,6 +31,15 @@ pub struct Options {
     /// Break reference cycles among collections allocated during a render
     /// when the context is dropped (default `true`). See ADR 0008.
     pub break_cycles: bool,
+    /// Text templates HTML-encode what a `{{ }}` statement writes, as HTML
+    /// mode does (default `false`, ADR 0028). A statement that ends in a call
+    /// to one of [`Self::markup_functions`] is written as is.
+    pub auto_escape: bool,
+    /// Functions whose result is markup, written unescaped under
+    /// [`Self::auto_escape`] when a statement ends in a call to one:
+    /// `html.escape` (already encoded) and `html.raw` by default, plus
+    /// the host's (a dotted name is a namespace member).
+    pub markup_functions: Arc<[Arc<str>]>,
 }
 
 impl Default for Options {
@@ -47,6 +56,8 @@ impl Default for Options {
             break_continue_as_return_outside_loop: false,
             newline: "\n".into(),
             break_cycles: true,
+            auto_escape: false,
+            markup_functions: Arc::from([Arc::from("html.escape"), Arc::from("html.raw")]),
         }
     }
 }
@@ -206,6 +217,30 @@ impl Deadline {
         {
             let _ = timeout;
             Self {}
+        }
+    }
+
+    /// When it expires; `None` without a deadline (or a clock).
+    pub(crate) fn instant(&self) -> Option<std::time::Instant> {
+        #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+        {
+            self.at
+        }
+        #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+        {
+            None
+        }
+    }
+
+    /// The time left (zero once expired); `None` without a deadline.
+    pub(crate) fn remaining(&self) -> Option<Duration> {
+        #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+        {
+            self.at.map(|at| at.saturating_duration_since(std::time::Instant::now()))
+        }
+        #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+        {
+            None
         }
     }
 

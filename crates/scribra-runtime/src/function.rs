@@ -243,6 +243,27 @@ impl Args {
     }
 }
 
+/// What calling a host function may do besides computing its result
+/// (ADR 0027). Asynchronous renders use it to decide what they may repeat,
+/// share or start early.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Effects {
+    /// The function may have side effects, or give different results for
+    /// the same arguments. An asynchronous render calls it exactly once per
+    /// call in the template, in template order. The default for host
+    /// functions.
+    #[default]
+    Impure,
+    /// Same arguments, same result, for the duration of a render, and no
+    /// side effect that matters (a lookup, a query, a formatter). An
+    /// asynchronous render may call it ahead of time, possibly with
+    /// arguments the template ends up not using, run several such calls
+    /// concurrently, and share one result between identical calls. The
+    /// builtins are pure.
+    Pure,
+}
+
 /// Signature of a host-function implementation.
 pub type HostFn = dyn Fn(&mut Context<'_>, &mut Args) -> Result<Value> + Send + Sync;
 
@@ -251,6 +272,10 @@ pub struct HostFunction {
     name: Arc<str>,
     pub(crate) signature: Signature,
     returns_value: bool,
+    pub(crate) effects: Effects,
+    /// Built by [`Function::host_async`]: its calls go through the render's
+    /// await machinery, which records them itself.
+    is_async: bool,
     imp: Box<HostFn>,
 }
 
@@ -293,8 +318,29 @@ impl Function {
             name: name.into(),
             signature,
             returns_value: true,
+            effects: Effects::Impure,
+            is_async: false,
             imp: Box::new(imp),
         })))
+    }
+
+    /// Declares what calling this host function may do (default
+    /// [`Effects::Impure`]). Has no effect on other functions, or once the
+    /// function value has been cloned.
+    pub fn with_effects(mut self, effects: Effects) -> Function {
+        if let Some(FunctionKind::Host(h)) = Arc::get_mut(&mut self.0) {
+            h.effects = effects;
+        }
+        self
+    }
+
+    /// The declared effects of a host function (`None` for other
+    /// functions).
+    pub fn effects(&self) -> Option<Effects> {
+        match &*self.0 {
+            FunctionKind::Host(h) => Some(h.effects),
+            _ => None,
+        }
     }
 
     /// Like [`Function::host`] for functions that only write output and
@@ -308,8 +354,45 @@ impl Function {
             name: name.into(),
             signature,
             returns_value: false,
+            effects: Effects::Impure,
+            is_async: false,
             imp: Box::new(imp),
         })))
+    }
+
+    /// Creates an asynchronous host function (ADR 0025, ADR 0027). `imp`
+    /// binds the arguments and returns the future that computes the
+    /// result; an asynchronous render polls it on the caller's executor.
+    /// Create the future lazily (an `async move` block): it may be polled
+    /// on another thread than the one `imp` runs on. `effects` says whether
+    /// the render may start the call early and share its result
+    /// ([`Effects::Pure`]) or must call it exactly once, in order
+    /// ([`Effects::Impure`]). Called by a synchronous render, the function
+    /// fails with an error saying it needs an asynchronous one.
+    pub fn host_async(
+        name: impl Into<Arc<str>>,
+        signature: Signature,
+        effects: Effects,
+        imp: impl Fn(&mut Context<'_>, &mut Args) -> Result<crate::task::BoxFuture<Result<Value>>> + Send + Sync + 'static,
+    ) -> Function {
+        static NEXT_ID: std::sync::atomic::AtomicUsize =
+            std::sync::atomic::AtomicUsize::new(crate::task::FIRST_FUNCTION_ID);
+        let id = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let name: Arc<str> = name.into();
+        let function_name = Arc::clone(&name);
+        let mut function = Function::host(name, signature, move |ctx, args| {
+            let span = args.span();
+            let key = crate::task::AwaitKey::new(id, args.values().to_vec());
+            match ctx.await_future(key, effects, |ctx| imp(ctx, args), span) {
+                Some(result) => result?.map_err(|e| e.at(span)),
+                None => Err(RuntimeError::new(span, async_only_message(&function_name))),
+            }
+        });
+        if let Some(FunctionKind::Host(h)) = Arc::get_mut(&mut function.0) {
+            h.effects = effects;
+            h.is_async = true;
+        }
+        function
     }
 
     /// Wraps a template function declaration.
@@ -413,6 +496,12 @@ impl Function {
 
 impl HostFunction {
     pub(crate) fn invoke(&self, ctx: &mut Context<'_>, args: &mut Args) -> Result<Value> {
+        if self.effects == Effects::Impure && !self.is_async && ctx.is_async() {
+            // an asynchronous render may run again: record the call so it
+            // happens once (ADR 0027)
+            let id = self as *const HostFunction as usize;
+            return ctx.replay_call(id, args, |ctx, args| (self.imp)(ctx, args));
+        }
         (self.imp)(ctx, args)
     }
 }
@@ -429,6 +518,12 @@ pub fn literal_to_value(literal: &Literal) -> Value {
         Literal::Decimal(d) => Value::Decimal(*d),
         Literal::String(s, _) => Value::String(s.clone()),
     }
+}
+
+fn async_only_message(name: &str) -> String {
+    format!(
+        "The function `{name}` is asynchronous: it can only be called by an asynchronous render (`render_async`, `evaluate_async`)."
+    )
 }
 
 /// Converts a value into the typed argument of a host closure.
@@ -610,6 +705,61 @@ macro_rules! impl_into_function {
         }
     };
 }
+
+/// Closures that can be registered as asynchronous host functions:
+/// `Fn(A1, ..., An) -> Fut` where every `Ai: FromValue + Send` and `Fut` is
+/// a `Send` future whose output implements [`IntoResult`] (ADR 0025). The
+/// closure itself is called when the future is first polled, on the
+/// caller's executor, so it may create runtime-bound futures directly.
+pub trait IntoAsyncFunction<Marker> {
+    /// Builds the function value.
+    fn into_async_function(self, name: &str, effects: Effects) -> Function;
+}
+
+macro_rules! impl_into_async_function {
+    ($($arg:ident),*) => {
+        impl<F, Fut, R, $($arg),*> IntoAsyncFunction<($($arg,)* Fut, R,)> for F
+        where
+            F: Fn($($arg),*) -> Fut + Send + Sync + 'static,
+            Fut: std::future::Future<Output = R> + Send + 'static,
+            R: IntoResult + 'static,
+            $($arg: FromValue + Send + 'static,)*
+        {
+            #[allow(non_snake_case, unused_mut, unused_variables, unused_assignments)]
+            fn into_async_function(self, name: &str, effects: Effects) -> Function {
+                let mut params = Vec::new();
+                let mut index = 0usize;
+                $(
+                    params.push(if $arg::OPTIONAL {
+                        ParamInfo::optional(format!("arg{index}"), $arg::KIND, Value::Null)
+                    } else {
+                        ParamInfo::new(format!("arg{index}"), $arg::KIND)
+                    });
+                    index += 1;
+                )*
+                let signature = Signature::new(params);
+                let f = Arc::new(self);
+                Function::host_async(name, signature, effects, move |_ctx, args| {
+                    let mut i = 0usize;
+                    $(
+                        let $arg = $arg::from_value(args.take(i)).map_err(|m| args.error(i, m))?;
+                        i += 1;
+                    )*
+                    let f = Arc::clone(&f);
+                    Ok(Box::pin(async move { f($($arg),*).await.into_result() }))
+                })
+            }
+        }
+    };
+}
+
+impl_into_async_function!();
+impl_into_async_function!(A1);
+impl_into_async_function!(A1, A2);
+impl_into_async_function!(A1, A2, A3);
+impl_into_async_function!(A1, A2, A3, A4);
+impl_into_async_function!(A1, A2, A3, A4, A5);
+impl_into_async_function!(A1, A2, A3, A4, A5, A6);
 
 impl_into_function!();
 impl_into_function!(A1);

@@ -1,0 +1,17 @@
+/Users/josedr/Developer/My Projects/scribra/tools/scriban-bench/bin/Release/net10.0/scriban-bench
+/Users/josedr/Developer/My Projects/scribra/tools/scriban-bench/bin/Release/net10.0/scriban-bench.deps.json
+/Users/josedr/Developer/My Projects/scribra/tools/scriban-bench/bin/Release/net10.0/scriban-bench.runtimeconfig.json
+/Users/josedr/Developer/My Projects/scribra/tools/scriban-bench/bin/Release/net10.0/scriban-bench.dll
+/Users/josedr/Developer/My Projects/scribra/tools/scriban-bench/bin/Release/net10.0/scriban-bench.pdb
+/Users/josedr/Developer/My Projects/scribra/tools/scriban-bench/bin/Release/net10.0/Scriban.dll
+/Users/josedr/Developer/My Projects/scribra/tools/scriban-bench/obj/Release/net10.0/ScribanBench.csproj.AssemblyReference.cache
+/Users/josedr/Developer/My Projects/scribra/tools/scriban-bench/obj/Release/net10.0/ScribanBench.GeneratedMSBuildEditorConfig.editorconfig
+/Users/josedr/Developer/My Projects/scribra/tools/scriban-bench/obj/Release/net10.0/ScribanBench.AssemblyInfoInputs.cache
+/Users/josedr/Developer/My Projects/scribra/tools/scriban-bench/obj/Release/net10.0/ScribanBench.AssemblyInfo.cs
+/Users/josedr/Developer/My Projects/scribra/tools/scriban-bench/obj/Release/net10.0/ScribanBench.csproj.CoreCompileInputs.cache
+/Users/josedr/Developer/My Projects/scribra/tools/scriban-bench/obj/Release/net10.0/ScribanB.C0A98327.Up2Date
+/Users/josedr/Developer/My Projects/scribra/tools/scriban-bench/obj/Release/net10.0/scriban-bench.dll
+/Users/josedr/Developer/My Projects/scribra/tools/scriban-bench/obj/Release/net10.0/refint/scriban-bench.dll
+/Users/josedr/Developer/My Projects/scribra/tools/scriban-bench/obj/Release/net10.0/scriban-bench.pdb
+/Users/josedr/Developer/My Projects/scribra/tools/scriban-bench/obj/Release/net10.0/ScribanBench.genruntimeconfig.cache
+/Users/josedr/Developer/My Projects/scribra/tools/scriban-bench/obj/Release/net10.0/ref/scriban-bench.dll

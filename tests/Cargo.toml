@@ -13,7 +13,7 @@ keywords.workspace = true
 categories.workspace = true
 
 [dependencies]
-scribra = { workspace = true, features = ["serde", "stdlib", "fs", "html"] }
+scribra = { workspace = true, features = ["serde", "stdlib", "fs", "html", "async"] }
 serde = { workspace = true }
 serde_json.workspace = true
 

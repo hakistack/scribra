@@ -13,6 +13,7 @@ authors.workspace = true
 [dependencies]
 scribra = { workspace = true, features = ["serde", "stdlib", "html"] }
 serde = { workspace = true }
+serde_json = { workspace = true }
 dhat = "0.3.3"
 
 [dev-dependencies]

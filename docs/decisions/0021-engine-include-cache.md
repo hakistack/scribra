@@ -1,6 +1,6 @@
 # 0021. Engine-level cache of compiled included templates
 
-- Status: Accepted
+- Status: Accepted (amended by 0026: every loader is cached, by policy)
 - Date: 2026-12-06
 
 ## Context

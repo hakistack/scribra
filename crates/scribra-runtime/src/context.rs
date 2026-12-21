@@ -17,10 +17,17 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use scribra_syntax::ast::{Page, Variable, VariableScope};
 use scribra_syntax::{ParserOptions, SourceFile, Span};
+
+thread_local! {
+    /// Empty placeholder source swapped into `Context::source` while a `Raw`
+    /// statement borrows the active source. Thread-local so creating a context
+    /// allocates nothing and touches no cross-thread reference count.
+    static PLACEHOLDER_SOURCE: SourceFile = SourceFile::new("<input>", "");
+}
 
 use crate::error::{ErrorKind, Result, RuntimeError};
 use crate::function::Function;
@@ -51,6 +58,9 @@ pub struct Environment {
     pub capabilities: Capabilities,
     /// Loader for `include`.
     pub loader: Option<Arc<dyn TemplateLoader>>,
+    /// Asynchronous loader for `include`, used when [`Self::loader`] is
+    /// `None` and only by asynchronous renders (ADR 0025).
+    pub async_loader: Option<Arc<dyn crate::loader::AsyncTemplateLoader>>,
     /// Clock for `date.now` (defaults to the system clock in UTC).
     pub clock: Option<Arc<Clock>>,
     /// Date formatter used when a date is written to the output.
@@ -61,8 +71,9 @@ pub struct Environment {
     /// their writable members (like `date.format`) without affecting other
     /// renders. Every other builtin object stays shared and frozen.
     pub per_render_namespaces: Vec<Arc<str>>,
-    /// Compiled included templates kept across renders, for loaders whose
-    /// content never changes (`None`: each render loads its includes).
+    /// Compiled included templates kept across renders, kept up to date as
+    /// the loader's [`CachePolicy`](crate::CachePolicy) says (`None`: each
+    /// render loads and parses its includes).
     pub include_cache: Option<Arc<crate::include::IncludeCache>>,
 }
 
@@ -73,6 +84,7 @@ impl fmt::Debug for Environment {
             .field("limits", &self.limits)
             .field("capabilities", &self.capabilities)
             .field("has_loader", &self.loader.is_some())
+            .field("has_async_loader", &self.async_loader.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -85,6 +97,7 @@ impl Default for Environment {
             limits: Limits::default(),
             capabilities: Capabilities::default(),
             loader: None,
+            async_loader: None,
             clock: None,
             date_formatter: None,
             include_parser_options: ParserOptions::default(),
@@ -115,29 +128,82 @@ struct VarCtx {
     hide_parent: bool,
 }
 
+/// Deferred call arguments (`$`, `$$`) of a script-function frame, kept
+/// unboxed until the function actually reads `$` / `$$` or accesses a local
+/// variable. Indexing `$0`, `$1`, ... reads `values` directly without
+/// allocating an `Array` or `Object`.
+#[derive(Debug)]
+struct PendingArgs {
+    values: Vec<Value>,
+    spans: Vec<Span>,
+    named: Option<Object>,
+    block: Option<Function>,
+}
+
+#[derive(Debug, Default)]
+struct LocalCtx {
+    local: RefCell<Option<Object>>,
+    loops: Vec<LoopStore>,
+    pending: RefCell<Option<PendingArgs>>,
+    /// Kept when `pending` is materialized so `spans` still returns to the pool.
+    saved_spans: RefCell<Option<Vec<Span>>>,
+    /// Keeps track of lazily created `$` array so `pop_local` can register it
+    /// for cycle breaking if it escaped.
+    materialized_args: RefCell<Option<Array>>,
+}
+
+impl LocalCtx {
+    fn materialize_if_pending(&self) {
+        let Some(p) = self.pending.borrow_mut().take() else {
+            return;
+        };
+        let mut local = self.local.borrow_mut();
+        let obj = local.get_or_insert_with(Object::new);
+        let arguments = Array::from_vec(p.values);
+        if let Some(named) = &p.named {
+            for (k, v) in named.entries() {
+                let _ = arguments.set_member(&k, v);
+            }
+        }
+        arguments.set_readonly(true);
+        let _ = obj.set_with(Arc::from(""), Value::Array(arguments.clone()), true);
+        if let Some(block) = p.block {
+            let _ = obj.set_with(Arc::from("$"), Value::Function(block), true);
+        }
+        *self.saved_spans.borrow_mut() = Some(p.spans);
+        *self.materialized_args.borrow_mut() = Some(arguments);
+    }
+
+    fn ensure_object(&self) -> Object {
+        self.materialize_if_pending();
+        self.local.borrow_mut().get_or_insert_with(Object::new).clone()
+    }
+}
+
 /// The variables of one loop level: the loop variable and the `for`,
 /// `tablerow` or `while` state. They belong to the render and are never
 /// shared or handed to a template as a collection, so they need no lock:
 /// a variable read inside a loop, found here or not, takes none.
 #[derive(Debug, Default)]
 struct LoopStore {
-    vars: Vec<(Arc<str>, Value)>,
-    /// The loop state object, written lazily ([`LoopState`]).
+    /// Most loops bind a single variable (the loop variable itself); storing it
+    /// inline avoids allocating a `Vec` on every loop entry.
+    first: Option<(Arc<str>, Value)>,
+    extra: Vec<(Arc<str>, Value)>,
+    /// The loop state object, allocated and written lazily ([`LoopState`]).
     state: RefCell<Option<LoopState>>,
 }
 
-/// A loop's state object (`for`, `tablerow`, `while`) and the members of
-/// the current iteration. Until a template first reads the state variable
-/// the members are only kept here, so a loop whose body never names `for`
-/// writes nothing to it. The first read writes them; from then on every
-/// iteration writes them as it starts, since the object may be held
-/// elsewhere (`x = for`). Nothing reaches the object without reading the
-/// variable first, so no one can see the deferred values.
+/// A loop's state (`for`, `tablerow`, `while`) and the members of the
+/// current iteration. Until a template first reads the state variable no
+/// `Object` is allocated at all; the first read creates it and writes the
+/// current members, and from then on every iteration updates it as it
+/// starts (since the object may be held elsewhere, e.g. `x = for`).
 #[derive(Debug)]
 struct LoopState {
-    /// Position of the state variable in [`LoopStore::vars`].
-    slot: usize,
-    object: Object,
+    name: &'static str,
+    length: i64,
+    object: Option<Object>,
     pending: Option<LoopMembers>,
     /// The object's version once the members are in place, for
     /// [`Object::overwrite_at`].
@@ -207,38 +273,59 @@ impl LoopMembers {
 
 impl LoopStore {
     #[inline]
-    fn get(&self, name: &str) -> Option<&Value> {
-        let slot = self.vars.iter().position(|(k, _)| crate::value::same_name(k, name))?;
-        self.flush_state(slot);
-        Some(&self.vars[slot].1)
-    }
-
-    /// Writes the deferred members when `slot` holds the state variable.
-    #[inline]
-    fn flush_state(&self, slot: usize) {
-        let mut state = self.state.borrow_mut();
-        if let Some(state) = state.as_mut()
-            && state.slot == slot
+    fn with_get<R>(&self, name: &str, f: impl FnOnce(&Value) -> R) -> Option<R> {
+        if let Some((k, v)) = &self.first
+            && crate::value::same_name(k, name)
         {
-            state.read = true;
-            if let Some(members) = state.pending.take() {
-                members.write(&state.object, &mut state.shape);
+            return Some(f(v));
+        }
+        for (k, v) in &self.extra {
+            if crate::value::same_name(k, name) {
+                return Some(f(v));
             }
         }
+        // Check lazy loop state (`for`, `tablerow`, `while`).
+        let state_obj = {
+            let mut state_ref = self.state.borrow_mut();
+            let state = state_ref.as_mut()?;
+            if state.name != name {
+                return None;
+            }
+            let obj = state.object.get_or_insert_with(|| {
+                let o = Object::new();
+                o.insert("length", Value::Int(state.length));
+                o
+            });
+            state.read = true;
+            if let Some(members) = state.pending.take() {
+                members.write(obj, &mut state.shape);
+            }
+            obj.clone()
+        };
+        let value = Value::Object(state_obj);
+        Some(f(&value))
     }
 
     /// Sets a variable; `true` when the name is new to this store.
+    #[inline]
     fn set(&mut self, name: &Arc<str>, value: Value) -> bool {
-        match self.vars.iter_mut().find(|(k, _)| crate::value::same_name(k, name)) {
-            Some((_, slot)) => {
+        if let Some((k, slot)) = &mut self.first {
+            if crate::value::same_name(k, name) {
                 *slot = value;
-                false
+                return false;
             }
-            None => {
-                self.vars.push((Arc::clone(name), value));
-                true
+        } else {
+            self.first = Some((Arc::clone(name), value));
+            return true;
+        }
+        for (k, slot) in &mut self.extra {
+            if crate::value::same_name(k, name) {
+                *slot = value;
+                return false;
             }
         }
+        self.extra.push((Arc::clone(name), value));
+        true
     }
 }
 
@@ -367,6 +454,22 @@ pub const DEFAULT_MAX_NATIVE_DEPTH: u32 = 10_000;
 /// [`Context::needs_stack_check`]).
 const STACK_CHECK_INTERVAL: u32 = 4;
 
+/// See [`Context::spec_marks`].
+pub(crate) struct SpecMarks {
+    loops: usize,
+    captures: usize,
+    functions: usize,
+    globals: usize,
+    locals: usize,
+    call_depth: u32,
+    include_depth: u32,
+    loop_depth: u32,
+    native_depth: u32,
+    block_delegates: usize,
+    case_values: usize,
+    source: SourceFile,
+}
+
 /// Mutable state of one render.
 pub struct Context<'o> {
     env: Arc<Environment>,
@@ -376,6 +479,14 @@ pub struct Context<'o> {
     pub limits: Limits,
     cancellation: Option<CancellationToken>,
     deadline: Deadline,
+    /// The asynchronous render this context is a pass of (ADR 0027).
+    async_run: Option<&'o mut crate::task::AsyncRun>,
+    /// Mirrors `async_run.speculating`: the pass goes on after a pending
+    /// answer, skipping what needs unknown values.
+    speculating: bool,
+    /// Variables a skipped statement may have assigned: unknown while
+    /// speculating.
+    tainted: std::collections::HashSet<Arc<str>>,
     instructions: u64,
     stack_base: usize,
     native_depth: u32,
@@ -391,11 +502,13 @@ pub struct Context<'o> {
 
     globals: Vec<VarCtx>,
     host_global_count: usize,
-    /// The per-render copies of the writable builtin namespaces, a global
-    /// scope right over the builtins (see [`Context::new`]).
-    per_render: Option<Object>,
+    /// Lazily-created per-render copies of writable builtin namespaces (`date`).
+    /// Not allocated at all when a template never reads a writable namespace.
+    per_render: OnceLock<Object>,
     functions: Vec<VarCtx>,
-    locals: Vec<VarCtx>,
+    locals: Vec<LocalCtx>,
+    /// Reusable empty `Object`s from finished script-function frames.
+    vars_pool: Vec<Object>,
     /// Bumped when the chain of global scopes changes (see [`ScopeCache`]).
     scope_epoch: u64,
     scope_cache: RefCell<ScopeCache>,
@@ -420,7 +533,7 @@ pub struct Context<'o> {
     output_len: usize,
     output_ellipsis: bool,
 
-    tostr_level: u32,
+    pub(crate) tostr_level: u32,
     tostr_len: usize,
     compare_level: u32,
 
@@ -462,7 +575,7 @@ fn near_stack_overflow(span: Span) -> RuntimeError {
 
 /// Formats an integer in `buf` (decimal, a leading `-` when negative), the
 /// same text as `i64::to_string`.
-fn format_i64(value: i64, buf: &mut [u8; 20]) -> &str {
+pub(crate) fn format_i64(value: i64, buf: &mut [u8; 20]) -> &str {
     let mut n = value.unsigned_abs();
     let mut start = buf.len();
     loop {
@@ -559,38 +672,28 @@ impl<'o> Context<'o> {
         let options = env.options.clone();
         let limits = env.limits.clone();
         let deadline = Deadline::new(limits.timeout);
-        let placeholder = SourceFile::new("<input>", "");
-        // The writable namespaces (`date`) get a per-render copy, in a
-        // small read-only object over the shared builtins: the builtins
-        // themselves stay shared (sealed, read without a lock) instead of
-        // being copied for every render.
-        let per_render = (!env.per_render_namespaces.is_empty()).then(|| {
-            let overlay = Object::new();
-            for name in &env.per_render_namespaces {
-                if let Some(Value::Object(ns)) = env.builtins.get(name) {
-                    overlay.insert(Arc::clone(name), Value::Object(ns.shallow_clone()));
-                }
-            }
-            overlay.seal_shallow();
-            overlay
-        });
+        let placeholder = PLACEHOLDER_SOURCE.with(Clone::clone);
         let mut ctx = Context {
             env,
             options,
             limits,
             cancellation: None,
             deadline,
+            async_run: None,
+            speculating: false,
+            tainted: std::collections::HashSet::new(),
             instructions: 0,
             stack_base: stack_marker(),
             native_depth: 0,
             stack_budget: DEFAULT_STACK_BUDGET,
             max_native_depth: DEFAULT_MAX_NATIVE_DEPTH,
             enable_output: true,
-            globals: Vec::new(),
+            globals: Vec::with_capacity(3),
             host_global_count: 0,
-            per_render: None,
+            per_render: OnceLock::new(),
             functions: Vec::new(),
-            locals: Vec::new(),
+            locals: Vec::with_capacity(3),
+            vars_pool: Vec::new(),
             scope_epoch: 0,
             scope_cache: RefCell::new(ScopeCache::default()),
             member_hints: std::array::from_fn(|_| std::cell::Cell::new(0)),
@@ -622,10 +725,6 @@ impl<'o> Context<'o> {
             state: HashMap::new(),
         };
         ctx.push_global(ctx.env.builtins.clone());
-        if let Some(overlay) = per_render.clone() {
-            ctx.push_global_only(overlay);
-        }
-        ctx.per_render = per_render;
         ctx
     }
 
@@ -637,6 +736,193 @@ impl<'o> Context<'o> {
     /// Sets the cancellation token checked during evaluation.
     pub fn set_cancellation(&mut self, token: CancellationToken) {
         self.cancellation = Some(token);
+    }
+
+    /// Makes this context a pass of an asynchronous render (ADR 0027).
+    /// Asynchronous host functions and loaders go through `run`, impure
+    /// host functions and the clock are recorded so the next pass takes the
+    /// same path, and the deadline is the render's, not the pass's.
+    pub fn set_async(&mut self, run: &'o mut crate::task::AsyncRun) {
+        match run.deadline {
+            Some(deadline) => self.deadline = deadline,
+            None => run.deadline = Some(self.deadline),
+        }
+        std::mem::swap(&mut self.template_cache, &mut run.template_cache);
+        if let Some(token) = run.cancellation()
+            && self.cancellation.is_none()
+        {
+            self.cancellation = Some(token);
+        }
+        self.async_run = Some(run);
+    }
+
+    /// Whether this is a pass of an asynchronous render.
+    #[inline]
+    pub fn is_async(&self) -> bool {
+        self.async_run.is_some()
+    }
+
+    fn sync_speculating(&mut self) {
+        self.speculating = self.async_run.as_ref().is_some_and(|run| run.speculating);
+    }
+
+    fn halt_error(&self, halt: crate::task::Halt, span: Span) -> RuntimeError {
+        match halt {
+            crate::task::Halt::Suspend => RuntimeError::suspend(span),
+            crate::task::Halt::Interrupted(crate::bridge::Interrupted::Cancelled) => {
+                RuntimeError::with_kind(ErrorKind::Cancelled, span, "The operation was canceled.")
+            }
+            crate::task::Halt::Interrupted(crate::bridge::Interrupted::Timeout) => {
+                let ms = self.limits.timeout.map_or(0, |t| t.as_millis());
+                RuntimeError::with_kind(
+                    ErrorKind::Timeout,
+                    span,
+                    format!("The render exceeded its timeout of {ms} ms."),
+                )
+            }
+            crate::task::Halt::Nondeterministic(message) => RuntimeError::new(span, message),
+        }
+    }
+
+    /// The answer of an asynchronous call: recorded, or from the future
+    /// `make` creates (polled once at once). `None` when this is not an
+    /// asynchronous render.
+    pub(crate) fn await_future<T: crate::task::Replayable>(
+        &mut self,
+        key: crate::task::AwaitKey,
+        effects: crate::function::Effects,
+        make: impl FnOnce(&mut Self) -> Result<crate::task::BoxFuture<T>>,
+        span: Span,
+    ) -> Option<Result<T>> {
+        let run = self.async_run.as_deref_mut()?;
+        let lookup = run.lookup::<T>(&key, effects);
+        self.sync_speculating();
+        let result = match lookup {
+            Ok(crate::task::Lookup::Ready(value)) => Ok(value),
+            Ok(crate::task::Lookup::Suspend) => Err(RuntimeError::suspend(span)),
+            Ok(crate::task::Lookup::Miss(ticket)) => match make(self) {
+                Ok(future) => {
+                    let run = self.async_run.as_deref_mut().expect("still an asynchronous render");
+                    let launched = run.launch(ticket, future);
+                    self.sync_speculating();
+                    launched.map_err(|halt| self.halt_error(halt, span))
+                }
+                Err(error) => Err(error),
+            },
+            Err(halt) => Err(self.halt_error(halt, span)),
+        };
+        Some(result)
+    }
+
+    /// Calls an impure synchronous host function in an asynchronous render:
+    /// once, recorded in call order. While speculating it is not called.
+    pub(crate) fn replay_call(
+        &mut self,
+        id: usize,
+        args: &mut crate::function::Args,
+        call: impl FnOnce(&mut Self, &mut crate::function::Args) -> Result<Value>,
+    ) -> Result<Value> {
+        let span = args.span();
+        let key = crate::task::AwaitKey::new(id, args.values().to_vec());
+        let Some(run) = self.async_run.as_deref_mut() else { return call(self, args) };
+        match run.lookup::<Value>(&key, crate::function::Effects::Impure) {
+            Ok(crate::task::Lookup::Ready(value)) => Ok(value),
+            Ok(crate::task::Lookup::Suspend) => Err(RuntimeError::suspend(span)),
+            Ok(crate::task::Lookup::Miss(ticket)) => {
+                let value = call(self, args)?;
+                if let Some(run) = self.async_run.as_deref_mut() {
+                    run.record_ready(ticket, &value);
+                }
+                Ok(value)
+            }
+            Err(halt) => Err(self.halt_error(halt, span)),
+        }
+    }
+
+    /// Lengths of the stacks a statement may push, so a speculative pass
+    /// can drop what a skipped statement left behind.
+    pub(crate) fn spec_marks(&self) -> SpecMarks {
+        SpecMarks {
+            loops: self.loops.len(),
+            captures: self.captures.len(),
+            functions: self.functions.len(),
+            globals: self.globals.len(),
+            locals: self.locals.len(),
+            call_depth: self.call_depth,
+            include_depth: self.include_depth,
+            loop_depth: self.loop_depth,
+            native_depth: self.native_depth,
+            block_delegates: self.block_delegates.len(),
+            case_values: self.case_values.len(),
+            source: self.source.clone(),
+        }
+    }
+
+    /// Restores [`Self::spec_marks`] after a skipped statement, and marks
+    /// the variables it may have assigned unknown.
+    pub(crate) fn skip_statement(&mut self, marks: SpecMarks, stmt: &scribra_syntax::ast::Stmt) {
+        while self.loops.len() > marks.loops {
+            self.exit_loop();
+        }
+        while self.captures.len() > marks.captures {
+            self.pop_capture();
+        }
+        while self.functions.len() > marks.functions {
+            self.pop_function();
+        }
+        if self.globals.len() > marks.globals {
+            self.globals.truncate(marks.globals);
+            self.scope_changed();
+        }
+        self.locals.truncate(marks.locals);
+        self.call_depth = marks.call_depth;
+        self.include_depth = marks.include_depth;
+        self.loop_depth = marks.loop_depth;
+        self.native_depth = marks.native_depth;
+        self.block_delegates.truncate(marks.block_delegates);
+        self.case_values.truncate(marks.case_values);
+        self.source = marks.source;
+        self.flow = Flow::None;
+        let mut written = Vec::new();
+        crate::task::written_variables(stmt, &mut written);
+        self.tainted.extend(written);
+    }
+
+    #[inline]
+    fn check_tainted(&self, variable: &Variable) -> Result<()> {
+        if self.speculating && self.tainted.contains(&*variable.name) {
+            return Err(RuntimeError::suspend(variable.span));
+        }
+        Ok(())
+    }
+
+    #[inline]
+    fn untaint(&mut self, variable: &Variable) {
+        if self.speculating {
+            self.tainted.remove(&*variable.name);
+        }
+    }
+
+    /// The seed of this render's random numbers (`math.random`,
+    /// `math.uuid`): from the process's random keys, a counter and the
+    /// clock; the same in every pass of an asynchronous render.
+    pub fn render_seed(&mut self, span: Span) -> u64 {
+        if let Some(seed) = self.async_run.as_ref().and_then(|run| run.seed) {
+            return seed;
+        }
+        use std::hash::{BuildHasher, Hash, Hasher};
+        static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        // read directly: the seed itself is what every pass reuses
+        let now = self.read_clock(span).map(|d| i64::try_from(d.unix_nanos()).unwrap_or(0) as u64).unwrap_or(0);
+        let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+        COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed).hash(&mut hasher);
+        now.hash(&mut hasher);
+        // xorshift must not start from zero
+        let seed = hasher.finish() | 1;
+        if let Some(run) = self.async_run.as_deref_mut() {
+            run.seed = Some(seed);
+        }
+        seed
     }
 
     /// Restarts the timeout from now (the deadline is armed when the
@@ -664,13 +950,6 @@ impl<'o> Context<'o> {
     // ------------------------------------------------------------------
     // Allocation registry (cycle breaking, ADR 0008)
     // ------------------------------------------------------------------
-
-    /// The local variable holding a call's arguments (`$`, name `""`), or its
-    /// block (`$$`... name `"$"`) when `block` is set.
-    pub(crate) fn special_variable(&mut self, block: bool, span: Span) -> Variable {
-        let name = if block { self.special_name(1, "$") } else { self.special_name(0, "") };
-        Variable { name, scope: VariableScope::Local, span }
-    }
 
     fn special_name(&mut self, slot: usize, text: &'static str) -> Arc<str> {
         self.special_names[slot].get_or_insert_with(|| Arc::from(text)).clone()
@@ -746,6 +1025,8 @@ impl<'o> Context<'o> {
         self.globals.clear();
         self.functions.clear();
         self.locals.clear();
+        self.vars_pool.clear();
+        let _ = self.per_render.take();
         self.scope_changed();
         self.scope_cache.get_mut().clear();
         self.block_delegates.clear();
@@ -1039,17 +1320,17 @@ impl<'o> Context<'o> {
 
     pub(crate) fn exit_loop(&mut self) {
         if let Some(frame) = self.loops.pop() {
-            match frame.owner {
-                CtxRef::Global(i) => {
-                    if let Some(g) = self.globals.get_mut(i) {
-                        g.loops.pop();
-                    }
-                }
-                CtxRef::Function(i) => {
-                    if let Some(g) = self.functions.get_mut(i) {
-                        g.loops.pop();
-                    }
-                }
+            let popped = match frame.owner {
+                CtxRef::Global(i) => self.globals.get_mut(i).and_then(|g| g.loops.pop()),
+                CtxRef::Function(i) => self.functions.get_mut(i).and_then(|g| g.loops.pop()),
+            };
+            if let Some(store) = popped
+                && let Some(state) = store.state.into_inner()
+                && let Some(obj) = state.object
+                && self.options.break_cycles
+                && !obj.is_unique()
+            {
+                self.register(obj.weak());
             }
             if let Some(local) = self.locals.last_mut() {
                 local.loops.pop();
@@ -1136,11 +1417,35 @@ impl<'o> Context<'o> {
         self.globals.last().and_then(|g| g.local.clone()).unwrap_or_default()
     }
 
+    /// Lazily builds the per-render overlay for writable builtin namespaces
+    /// (such as `date`) on first access, so renders that never touch `date`
+    /// pay zero allocations and zero shared atomic refcount writes.
+    #[inline]
+    fn is_per_render_namespace(&self, name: &str) -> bool {
+        self.env.per_render_namespaces.iter().any(|n| &**n == name)
+    }
+
+    fn ensure_per_render(&self) -> Option<&Object> {
+        if self.env.per_render_namespaces.is_empty() {
+            return None;
+        }
+        Some(self.per_render.get_or_init(|| {
+            let overlay = Object::new();
+            for name in &self.env.per_render_namespaces {
+                if let Some(Value::Object(ns)) = self.env.builtins.get(name) {
+                    overlay.insert(Arc::clone(name), Value::Object(ns.shallow_clone()));
+                }
+            }
+            overlay.seal_shallow();
+            overlay
+        }))
+    }
+
     /// The builtin object of this render (with its per-render copies of
     /// writable namespaces such as `date`). With such namespaces this builds
     /// a copy: use [`Self::builtin`] to read one member.
     pub fn builtins(&self) -> Object {
-        let Some(per_render) = &self.per_render else {
+        let Some(per_render) = self.ensure_per_render() else {
             return self.env.builtins.clone();
         };
         let root = self.env.builtins.shallow_clone();
@@ -1154,7 +1459,11 @@ impl<'o> Context<'o> {
     /// A member of this render's builtins: its own copy for a writable
     /// namespace (`date`), the shared one otherwise.
     pub fn builtin(&self, name: &str) -> Option<Value> {
-        self.per_render.as_ref().and_then(|o| o.get(name)).or_else(|| self.env.builtins.get(name))
+        if self.is_per_render_namespace(name) {
+            self.ensure_per_render().and_then(|o| o.get(name))
+        } else {
+            self.env.builtins.get(name)
+        }
     }
 
     /// Where to look first for member `name` in a small object: the position
@@ -1175,17 +1484,80 @@ impl<'o> Context<'o> {
     }
 
     pub(crate) fn push_local(&mut self) {
-        self.locals.push(VarCtx { local: Some(Object::new()), ..VarCtx::default() });
+        self.locals.push(LocalCtx::default());
     }
 
     pub(crate) fn pop_local(&mut self) {
-        self.locals.pop();
+        let Some(local) = self.locals.pop() else {
+            return;
+        };
+        if let Some(p) = local.pending.into_inner() {
+            self.return_arg_buffers(p.values, p.spans);
+        } else if let Some(spans) = local.saved_spans.into_inner() {
+            self.return_arg_buffers(Vec::new(), spans);
+        }
+        if let Some(arr) = local.materialized_args.into_inner()
+            && self.options.break_cycles
+        {
+            self.register(arr.weak());
+        }
+        if let Some(obj) = local.local.into_inner()
+            && obj.is_unique()
+            && self.vars_pool.len() < 16
+        {
+            obj.clear_for_reuse();
+            self.vars_pool.push(obj);
+        }
     }
 
-    pub(crate) fn push_function(&mut self, vars: Option<Object>, hide_parent: bool) {
+    /// Takes an empty `Object` from the per-render pool, or allocates one.
+    pub(crate) fn take_vars_object(&mut self) -> Object {
+        self.vars_pool.pop().unwrap_or_else(Object::new)
+    }
+
+    pub(crate) fn push_function_with_args(
+        &mut self,
+        vars: Option<Object>,
+        hide_parent: bool,
+        values: Vec<Value>,
+        spans: Vec<Span>,
+        named: Option<Object>,
+        block: Option<Function>,
+    ) {
         self.scope_changed();
         self.functions.push(VarCtx { local: vars, loops: Vec::new(), hide_parent });
-        self.push_local();
+        self.locals.push(LocalCtx {
+            local: RefCell::new(None),
+            loops: Vec::new(),
+            pending: RefCell::new(Some(PendingArgs { values, spans, named, block })),
+            saved_spans: RefCell::new(None),
+            materialized_args: RefCell::new(None),
+        });
+    }
+
+    /// Fast path for `$0`, `$1`, ... when the current call's `$` arguments
+    /// have not been materialized yet. Returns `None` if the general path
+    /// should handle the access (out of bounds in strict mode, materialized,
+    /// shadowed by a loop variable, etc.).
+    #[inline]
+    pub(crate) fn fast_local_arg(&self, mut index: i64) -> Option<Value> {
+        let local = self.locals.last()?;
+        if !local.loops.is_empty() {
+            return None;
+        }
+        let pending_ref = local.pending.borrow();
+        let pending = pending_ref.as_ref()?;
+        let len = pending.values.len() as i64;
+        if index < 0 {
+            index += len;
+        }
+        if !self.options.relaxed_indexer_access && (index < 0 || index >= len) {
+            return None;
+        }
+        if index < 0 {
+            return Some(Value::Null);
+        }
+        Some(pending.values.get(index as usize).cloned().unwrap_or_default())
     }
 
     pub(crate) fn pop_function(&mut self) {
@@ -1193,7 +1565,12 @@ impl<'o> Context<'o> {
         if let Some(f) = self.functions.pop()
             && let Some(vars) = f.local
         {
-            vars.clear();
+            if vars.is_unique() && self.vars_pool.len() < 16 {
+                vars.clear_for_reuse();
+                self.vars_pool.push(vars);
+            } else {
+                vars.clear();
+            }
         }
         self.pop_local();
     }
@@ -1213,6 +1590,7 @@ impl<'o> Context<'o> {
 
     /// Reads a variable. `Ok(None)` when it does not exist (non-strict).
     pub(crate) fn try_get_variable(&self, variable: &Variable) -> Result<Option<Value>> {
+        self.check_tainted(variable)?;
         match variable.scope {
             VariableScope::Global => self.with_global(&variable.name, |_, value| value.clone()),
             VariableScope::Local => {
@@ -1226,12 +1604,15 @@ impl<'o> Context<'o> {
                     ));
                 };
                 for store in local.loops.iter().rev() {
-                    if let Some(v) = store.get(&variable.name) {
-                        return Ok(Some(v.clone()));
+                    if let Some(v) = store.with_get(&variable.name, Value::clone) {
+                        return Ok(Some(v));
                     }
                 }
-                let object = local.local.clone().or_else(|| self.globals.last().and_then(|g| g.local.clone()));
-                Ok(object.and_then(|o| o.get(&variable.name)))
+                local.materialize_if_pending();
+                if let Some(obj) = local.local.borrow().as_ref() {
+                    return Ok(obj.get(&variable.name));
+                }
+                Ok(None)
             }
         }
     }
@@ -1247,6 +1628,7 @@ impl<'o> Context<'o> {
         variable: &Variable,
         f: impl FnOnce(Option<&Object>, &Value) -> R,
     ) -> Result<Option<R>> {
+        self.check_tainted(variable)?;
         match variable.scope {
             VariableScope::Global => self.with_global(&variable.name, f),
             // rare: the general path handles locals
@@ -1263,18 +1645,18 @@ impl<'o> Context<'o> {
         // functions, the walk below starts with that loop store. The cache
         // has no entry for a name in a loop store (it would have been found
         // there before the sealed scope), so the order changes nothing.
+        let mut f = Some(f);
         if self.functions.is_empty()
             && let Some(store) = self.globals.last().and_then(|ctx| ctx.loops.last())
-            && let Some(v) = store.get(name)
+            && let Some(r) = store.with_get(name, |v| f.take().map(|f| f(None, v)))
         {
-            return Ok(Some(f(None, v)));
+            return Ok(r);
         }
         if let Ok(cache) = self.scope_cache.try_borrow()
             && let Some((scope, value)) = cache.get(name, self.scope_epoch)
         {
-            return Ok(Some(f(Some(scope), value)));
+            return Ok(f.take().map(|f| f(Some(scope), value)));
         }
-        let mut f = Some(f);
         let mut passed = Passed::default();
         let mut hidden = false;
         let functions = self.functions.iter().rev().take_while(|ctx| {
@@ -1284,11 +1666,19 @@ impl<'o> Context<'o> {
         });
         for ctx in functions.chain(self.globals.iter().rev()) {
             for store in ctx.loops.iter().rev() {
-                if let Some(v) = store.get(name) {
-                    return Ok(f.take().map(|f| f(None, v)));
+                if let Some(r) = store.with_get(name, |v| f.take().map(|f| f(None, v))) {
+                    return Ok(r);
                 }
             }
-            let Some(store) = ctx.local.as_ref() else { continue };
+            let Some(mut store) = ctx.local.as_ref() else { continue };
+            // Writable builtin namespaces (`date`) sit logically above
+            // `env.builtins`, initialized lazily on first access.
+            if store.ptr_eq(&self.env.builtins)
+                && self.is_per_render_namespace(name)
+                && let Some(overlay) = self.ensure_per_render()
+            {
+                store = overlay;
+            }
             match store.sealed_get(name) {
                 Some(Some(value)) => {
                     if !passed.overflow
@@ -1366,18 +1756,15 @@ impl<'o> Context<'o> {
                 self.check_store_can_write(variable, &function_store)?;
                 Ok(function_store)
             }
-            VariableScope::Local => {
-                let local = self.locals.last().and_then(|l| l.local.clone());
-                local.or_else(|| self.globals.last().and_then(|g| g.local.clone())).ok_or_else(|| {
-                    RuntimeError::new(
-                        variable.span,
-                        format!(
-                            "Invalid usage of the local variable `{}` in the current context",
-                            variable.display_name()
-                        ),
-                    )
-                })
-            }
+            VariableScope::Local => self.locals.last().map(LocalCtx::ensure_object).ok_or_else(|| {
+                RuntimeError::new(
+                    variable.span,
+                    format!(
+                        "Invalid usage of the local variable `{}` in the current context",
+                        variable.display_name()
+                    ),
+                )
+            }),
         }
     }
 
@@ -1394,6 +1781,21 @@ impl<'o> Context<'o> {
 
     /// Assigns a variable.
     pub fn set_variable(&mut self, variable: &Variable, value: Value, readonly: bool) -> Result<()> {
+        self.untaint(variable);
+        // Fast path: global assignment outside functions writes to the current
+        // global object in a single lock acquisition (no separate `can_write`).
+        if variable.scope == VariableScope::Global
+            && self.functions.is_empty()
+            && let Some(store) = self.globals.last().and_then(|g| g.local.as_ref())
+        {
+            return store.set_shared(&variable.name, value, readonly).map_err(|_| {
+                let builtin = if store.ptr_eq(&self.env.builtins) { "builtin " } else { "" };
+                RuntimeError::new(
+                    variable.span,
+                    format!("Cannot set the {builtin}readonly variable `{}`", variable.display_name()),
+                )
+            });
+        }
         let store = self.store_for_write(variable)?;
         store.set_shared(&variable.name, value, readonly).map_err(|_| {
             RuntimeError::new(
@@ -1405,6 +1807,7 @@ impl<'o> Context<'o> {
 
     /// Assigns a variable, replacing a read-only one.
     pub(crate) fn force_set_variable(&mut self, variable: &Variable, value: Value, readonly: bool) -> Result<()> {
+        self.untaint(variable);
         let store = self.store_for_write(variable)?;
         let _ = store.remove(&variable.name);
         let _ = store.set_with(variable.name.clone(), value, readonly);
@@ -1420,6 +1823,7 @@ impl<'o> Context<'o> {
 
     /// Sets a loop variable in the innermost loop store.
     pub(crate) fn set_loop_variable(&mut self, variable: &Variable, value: Value) -> Result<()> {
+        self.untaint(variable);
         let store = match variable.scope {
             VariableScope::Global => {
                 let ctx = match self.current_global_ctx_ref() {
@@ -1449,18 +1853,13 @@ impl<'o> Context<'o> {
         ctx.and_then(|c| c.loops.last_mut())
     }
 
-    /// Sets the loop state variable `variable` (`for`, `tablerow`,
-    /// `while`) to `object`, whose members [`Self::set_loop_members`] then
-    /// keeps current.
-    pub(crate) fn set_loop_state(&mut self, variable: &Variable, object: Object) -> Result<()> {
-        self.set_loop_variable(variable, Value::Object(object.clone()))?;
-        if variable.scope == VariableScope::Global
-            && let Some(store) = self.current_loop_store()
-            && let Some(slot) = store.vars.iter().position(|(k, _)| **k == *variable.name)
-        {
-            *store.state.get_mut() = Some(LoopState { slot, object, pending: None, shape: None, read: false });
+    /// Sets the loop state (`for`, `tablerow`, `while`) on the innermost loop
+    /// store lazily: no `Object` is allocated until the template reads it.
+    pub(crate) fn set_loop_state(&mut self, name: &'static str, length: i64) {
+        if let Some(store) = self.current_loop_store() {
+            *store.state.get_mut() = Some(LoopState { name, length, object: None, pending: None, shape: None, read: false });
+            self.scope_changed();
         }
-        Ok(())
     }
 
     /// Sets the members of the current iteration on the loop state object
@@ -1469,8 +1868,10 @@ impl<'o> Context<'o> {
         let Some(state) = self.current_loop_store().and_then(|s| s.state.get_mut().as_mut()) else {
             return;
         };
-        if state.read {
-            members.write(&state.object, &mut state.shape);
+        if state.read
+            && let Some(object) = &state.object
+        {
+            members.write(object, &mut state.shape);
         } else {
             state.pending = Some(members);
         }
@@ -1601,21 +2002,61 @@ impl<'o> Context<'o> {
         Ok(())
     }
 
+    /// Writes `value` HTML-encoded, as [`Self::write_value`] would format
+    /// it (`auto_escape`, ADR 0028). Numbers and booleans have nothing to
+    /// encode.
+    pub fn write_value_escaped(&mut self, value: &Value) -> Result<()> {
+        match value {
+            Value::String(s) => {
+                let encoded = crate::escape::html_encode(s);
+                self.write(&encoded)
+            }
+            Value::Null
+            | Value::Empty
+            | Value::Bool(_)
+            | Value::Int(_)
+            | Value::BigInt(_)
+            | Value::Double(_)
+            | Value::Float(_)
+            | Value::Decimal(_) => self.write_value(value),
+            _ => {
+                if value.is_null_or_empty_object() {
+                    return Ok(());
+                }
+                match self.to_string(value)? {
+                    Some(text) => {
+                        let encoded = crate::escape::html_encode(&text);
+                        self.write(&encoded)
+                    }
+                    None => Ok(()),
+                }
+            }
+        }
+    }
+
     /// Writes a value converted with [`Self::to_string`].
     pub fn write_value(&mut self, value: &Value) -> Result<()> {
         if value.is_null_or_empty_object() {
             return Ok(());
         }
-        // At most 20 characters, below any string limit that could cut them,
+        // At most 32 characters, below any string limit that could cut them,
         // so they convert exactly as `to_string` would, without allocating.
         let max = self.limits.limit_to_string;
-        let short = self.tostr_level == 0 && (max == 0 || max > 20);
+        let short = self.tostr_level == 0 && (max == 0 || max > 32);
         match value {
             Value::String(s) => return self.write(s),
             Value::Bool(b) if short => return self.write(if *b { "true" } else { "false" }),
             Value::Int(i) if short => {
                 let mut buf = [0u8; 20];
                 return self.write(format_i64(*i, &mut buf));
+            }
+            Value::Double(d) if short => {
+                let mut buf = [0u8; 32];
+                return self.write(scribra_syntax::numfmt::write_f64(*d, &mut buf));
+            }
+            Value::Float(f) if short => {
+                let mut buf = [0u8; 32];
+                return self.write(scribra_syntax::numfmt::write_f32(*f, &mut buf));
             }
             _ => {}
         }
@@ -1790,11 +2231,42 @@ impl<'o> Context<'o> {
                 if !self.try_append(&mut out, "[")? {
                     return Ok(Some(out.text));
                 }
+                let rec_limit = self.limits.object_recursion_limit;
+                let scalar_ok = rec_limit == 0 || self.tostr_level < rec_limit;
                 for (i, item) in items.enumerate() {
                     let item = &item;
-                    self.check_cancelled(Span::default())?;
+                    if i & 0x3ff == 0 {
+                        self.check_cancelled(Span::default())?;
+                    }
                     if i > 0 && !self.try_append(&mut out, ", ")? {
                         return Ok(Some(out.text));
+                    }
+                    let appended = if scalar_ok {
+                        match item {
+                            Value::Null | Value::Empty => Some(self.try_append(&mut out, "null")?),
+                            Value::Bool(b) => Some(self.try_append(&mut out, if *b { "true" } else { "false" })?),
+                            Value::Int(v) => {
+                                let mut buf = [0u8; 20];
+                                Some(self.try_append(&mut out, format_i64(*v, &mut buf))?)
+                            }
+                            Value::Double(d) => {
+                                let mut buf = [0u8; 32];
+                                Some(self.try_append(&mut out, scribra_syntax::numfmt::write_f64(*d, &mut buf))?)
+                            }
+                            Value::Float(f) => {
+                                let mut buf = [0u8; 32];
+                                Some(self.try_append(&mut out, scribra_syntax::numfmt::write_f32(*f, &mut buf))?)
+                            }
+                            _ => None,
+                        }
+                    } else {
+                        None
+                    };
+                    if let Some(ok) = appended {
+                        if !ok {
+                            return Ok(Some(out.text));
+                        }
+                        continue;
                     }
                     let prefix = out.units;
                     let item_str = self.nested_to_string(item, prefix)?.unwrap_or_default();
@@ -1842,7 +2314,7 @@ impl<'o> Context<'o> {
     }
 
     /// The clock for `date.now`.
-    pub fn now(&self, span: Span) -> Result<DateTime> {
+    pub fn now(&mut self, span: Span) -> Result<DateTime> {
         if !self.env.capabilities.clock {
             return Err(RuntimeError::with_kind(
                 ErrorKind::Permission,
@@ -1850,17 +2322,44 @@ impl<'o> Context<'o> {
                 "Access to the clock is not allowed by the sandbox.",
             ));
         }
-        if let Some(clock) = &self.env.clock {
-            return Ok(clock());
+        if self.speculating {
+            // the clock is impure: unknown until the pass is exact again
+            return Err(RuntimeError::suspend(span));
         }
-        system_now().ok_or_else(|| {
-            RuntimeError::with_kind(ErrorKind::Permission, span, "No clock is available on this platform.")
-        })
+        let env = Arc::clone(&self.env);
+        let read = move || read_clock(&env, span);
+        match self.async_run.as_deref_mut() {
+            Some(run) => run.clock(read),
+            None => read(),
+        }
     }
+
+    /// The clock, read without recording it in an asynchronous render.
+    fn read_clock(&self, span: Span) -> Result<DateTime> {
+        if !self.env.capabilities.clock {
+            return Err(RuntimeError::with_kind(
+                ErrorKind::Permission,
+                span,
+                "Access to the clock is not allowed by the sandbox.",
+            ));
+        }
+        read_clock(&self.env, span)
+    }
+}
+
+fn read_clock(env: &Environment, span: Span) -> Result<DateTime> {
+    if let Some(clock) = &env.clock {
+        return Ok(clock());
+    }
+    system_now()
+        .ok_or_else(|| RuntimeError::with_kind(ErrorKind::Permission, span, "No clock is available on this platform."))
 }
 
 impl Drop for Context<'_> {
     fn drop(&mut self) {
+        if let Some(run) = self.async_run.as_deref_mut() {
+            std::mem::swap(&mut self.template_cache, &mut run.template_cache);
+        }
         if self.options.break_cycles {
             self.break_cycles();
         }

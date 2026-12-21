@@ -8,6 +8,29 @@
 use std::collections::HashMap;
 use std::fmt;
 
+use crate::task::BoxFuture;
+
+/// How the engine's include cache ([`IncludeCache`](crate::IncludeCache))
+/// keeps the compiled templates of a loader up to date (ADR 0026).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
+pub enum CachePolicy {
+    /// The loader loads the text on every render, and the compiled template
+    /// is reused when the text is the same as last time. Always correct; it
+    /// saves the parse, not the load.
+    #[default]
+    Content,
+    /// The loader returns a fingerprint of each path that changes whenever
+    /// its text changes (for files: modification time and size). When the
+    /// fingerprint is unchanged, the compiled template is reused without
+    /// loading the text. Paths without a fingerprint fall back to
+    /// [`CachePolicy::Content`].
+    Fingerprint,
+    /// The text of a path never changes while the loader exists: the
+    /// compiled template is reused without asking the loader.
+    Immutable,
+}
+
 /// Information about the include request.
 #[derive(Clone, Copy, Debug)]
 pub struct IncludeRequest<'a> {
@@ -35,6 +58,55 @@ pub trait TemplateLoader: Send + Sync {
     /// loads its includes afresh.
     fn is_immutable(&self) -> bool {
         false
+    }
+
+    /// How the engine's include cache stays up to date with this loader.
+    /// The default is [`CachePolicy::Immutable`] when
+    /// [`Self::is_immutable`] is `true`, and [`CachePolicy::Content`]
+    /// otherwise.
+    fn cache_policy(&self) -> CachePolicy {
+        if self.is_immutable() { CachePolicy::Immutable } else { CachePolicy::Content }
+    }
+
+    /// A value that changes whenever the text of `path` changes, for
+    /// [`CachePolicy::Fingerprint`]. `Ok(None)` means "unknown": the text
+    /// is loaded and compared. The default returns `Ok(None)`.
+    fn fingerprint(&self, path: &str) -> Result<Option<u64>, String> {
+        let _ = path;
+        Ok(None)
+    }
+}
+
+/// A loader whose loads are asynchronous (a database, an object store, an
+/// HTTP service). Usable only by asynchronous renders
+/// ([`RenderTask`](crate::RenderTask), ADR 0025); a synchronous render that
+/// includes a template through it fails with an error.
+///
+/// Name resolution stays synchronous: it maps a name to the key the loader
+/// and the cache use, and is where a loader confines names to what it may
+/// serve.
+pub trait AsyncTemplateLoader: Send + Sync {
+    /// Resolves a template name to a path (the cache key). `Ok(None)` means
+    /// "not found". The default uses the name as the path.
+    fn resolve(&self, request: IncludeRequest<'_>) -> Result<Option<String>, String> {
+        Ok(Some(request.name.to_string()))
+    }
+
+    /// Loads the text of a resolved path. `Ok(None)` means "no content".
+    fn load(&self, path: &str) -> BoxFuture<Result<Option<String>, String>>;
+
+    /// How the engine's include cache stays up to date with this loader
+    /// (default [`CachePolicy::Content`]).
+    fn cache_policy(&self) -> CachePolicy {
+        CachePolicy::Content
+    }
+
+    /// A value that changes whenever the text of `path` changes, for
+    /// [`CachePolicy::Fingerprint`] (see
+    /// [`TemplateLoader::fingerprint`]). The default returns `Ok(None)`.
+    fn fingerprint(&self, path: &str) -> BoxFuture<Result<Option<u64>, String>> {
+        let _ = path;
+        Box::pin(std::future::ready(Ok(None)))
     }
 }
 

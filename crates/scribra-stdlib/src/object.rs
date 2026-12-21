@@ -3,12 +3,12 @@
 use std::fmt::Write as _;
 
 use scribra_runtime::{Args, Context, Object, ParamKind, Result, RuntimeError, TimeSpan, Value};
-use scribra_syntax::numfmt::{format_f32, format_f64};
+use scribra_syntax::numfmt::{write_f32, write_f64};
 use scribra_syntax::{ParserOptions, ScriptMode, SourceFile};
 
 use crate::culture;
 use crate::json::{Reader, write_string};
-use crate::math::{format_number, verify_format_precision};
+use crate::math::{format_number_value, verify_format_precision};
 use crate::numfmt::Num;
 use crate::util::{Ns, array, enumerate, fail, opt, opt_str, req, str_or_empty, utf16_len, verify_len};
 
@@ -166,8 +166,14 @@ fn json_number(out: &mut String, value: &Value) {
         Value::BigInt(b) => {
             let _ = write!(out, "{b}");
         }
-        Value::Double(d) => out.push_str(&format_f64(*d)),
-        Value::Float(f) => out.push_str(&format_f32(*f)),
+        Value::Double(d) => {
+            let mut buf = [0u8; 32];
+            out.push_str(write_f64(*d, &mut buf));
+        }
+        Value::Float(f) => {
+            let mut buf = [0u8; 32];
+            out.push_str(write_f32(*f, &mut buf));
+        }
         Value::Decimal(d) => {
             let _ = write!(out, "{d}");
         }
@@ -247,13 +253,24 @@ impl JsonWriter<'_, '_, '_> {
                 }
                 self.path.push(id);
                 self.out.push('[');
-                for (i, item) in a.to_vec().iter().enumerate() {
-                    self.ctx.step_loop_internal(span, 1)?;
-                    if i > 0 {
-                        self.out.push(',');
+                if let Some(slice) = a.sealed_items() {
+                    for (i, item) in slice.iter().enumerate() {
+                        self.ctx.step_loop_internal(span, 1)?;
+                        if i > 0 {
+                            self.out.push(',');
+                        }
+                        self.value(item, depth)?;
+                        self.check()?;
                     }
-                    self.value(item, depth)?;
-                    self.check()?;
+                } else {
+                    for (i, item) in a.to_vec().iter().enumerate() {
+                        self.ctx.step_loop_internal(span, 1)?;
+                        if i > 0 {
+                            self.out.push(',');
+                        }
+                        self.value(item, depth)?;
+                        self.check()?;
+                    }
                 }
                 self.out.push(']');
                 self.path.pop();
@@ -277,16 +294,32 @@ impl JsonWriter<'_, '_, '_> {
                 }
                 self.path.push(id);
                 self.out.push('{');
-                for (i, (k, v)) in o.entries().iter().enumerate() {
+                let mut i = 0usize;
+                if let Some(res) = o.for_each_sealed(|k, v| {
                     self.ctx.step_loop_internal(span, 1)?;
                     verify_len(self.ctx, self.args, utf16_len(k) as u64)?;
                     if i > 0 {
                         self.out.push(',');
                     }
+                    i += 1;
                     write_string(&mut self.out, k);
                     self.out.push(':');
                     self.value(v, depth)?;
-                    self.check()?;
+                    self.check()
+                }) {
+                    res?;
+                } else {
+                    for (idx, (k, v)) in o.entries().iter().enumerate() {
+                        self.ctx.step_loop_internal(span, 1)?;
+                        verify_len(self.ctx, self.args, utf16_len(k) as u64)?;
+                        if idx > 0 {
+                            self.out.push(',');
+                        }
+                        write_string(&mut self.out, k);
+                        self.out.push(':');
+                        self.value(v, depth)?;
+                        self.check()?;
+                    }
                 }
                 self.out.push('}');
                 self.path.pop();
@@ -318,7 +351,7 @@ pub(crate) fn namespace() -> Object {
         let culture_name = opt_str(args.get(2)).map(str::to_string);
         verify_format_precision(ctx, args, &format)?;
         if let Some(num) = Num::from_value(&value) {
-            return Ok(Value::from(format_number(args, &num, &format, culture_name.as_deref())?));
+            return format_number_value(args, &num, &format, culture_name.as_deref());
         }
         match &value {
             Value::DateTime(d) => {

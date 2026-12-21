@@ -28,10 +28,14 @@ marked as an intentional divergence say how the divergence is tested.
 | [0018](0018-msrv-1-88.md) | Minimum supported Rust version 1.88 | Accepted |
 | [0019](0019-html-frontend.md) | HTML frontend: attribute directives compiled to the Scribra AST | Accepted (Addendum A accepted; A5 in phase 2) |
 | [0020](0020-interpreter-hot-paths.md) | Interpreter hot paths: object storage, a fixed hash for engine names, sparse stack checks | Accepted |
-| [0021](0021-engine-include-cache.md) | Engine-level cache of compiled included templates | Accepted |
+| [0021](0021-engine-include-cache.md) | Engine-level cache of compiled included templates | Accepted (amended by 0026) |
 | [0022](0022-no-bytecode-vm-yet.md) | Keep the tree-walking interpreter; no bytecode VM for now | Accepted |
 | [0023](0023-sealed-collections-and-scope-cache.md) | Sealed collections, render-owned loop variables and a scope cache | Accepted (amends 0007) |
 | [0024](0024-host-data-read-in-place.md) | Host data read in place | Accepted |
+| [0025](0025-async-rendering-worker-bridge.md) | Asynchronous rendering through a worker-thread bridge | Superseded by 0027 (kept as its fallback) |
+| [0026](0026-loader-cache-policies-and-get-template.md) | Loader cache policies and compiled templates by name | Accepted (amends 0021) |
+| [0027](0027-async-rendering-by-replay.md) | Asynchronous rendering by replay on the caller's thread | Accepted (supersedes 0025) |
+| [0028](0028-auto-escape-text-templates.md) | Auto-escape for text templates | Accepted |
 
 ## Intentional divergences at a glance
 

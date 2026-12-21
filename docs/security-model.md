@@ -72,6 +72,17 @@ provided:
   Choose roots that contain only templates: everything readable under a root
   is includable.
 
+Loaders can also be asynchronous (`AsyncTemplateLoader`, ADR 0025). They
+are trusted host code too, and the same rules apply: names are resolved
+synchronously by the loader on every include, so a loader confines names
+there.
+
+The engine keeps compiled templates across renders (ADR 0026). It never
+skips name resolution, so a cached page is only served for a name the
+loader resolves now; the loader's `CachePolicy` decides whether its text is
+re-checked. The cache is bounded by `EngineBuilder::include_cache` (number of
+pages) and by `max_source_len` (size of each).
+
 Include recursion is bounded twice: by `Limits::max_include_depth` (default
 64) and by `Limits::recursion_limit`, because each include also counts as a
 call.
@@ -279,6 +290,18 @@ Isolation is covered by `tests/tests/integration.rs`:
   between counted steps). A host function can call back into templates and
   should charge its own iterations (`Context::step_loop_internal`) and check
   `Context::check_cancelled`.
+- **Asynchronous host functions are trusted too** (ADR 0027). Their
+  futures run on the host's executor. An asynchronous render runs inside
+  its task's `poll`, so a long pass occupies the executor thread like any
+  synchronous work; the limits stop runaway templates. While a render waits
+  for host futures, its timeout still applies (a timer wakes it and the
+  render fails with `SBR3007`), and dropping the task cancels it and drops
+  the futures. A pending future makes the render run again from the start:
+  each pass is bounded by the limits, impure functions run once, and after
+  8 passes the render finishes on a worker thread (at most 16 idle). At
+  most 1024 pure calls start speculatively per render, possibly with
+  arguments the template does not end up using: declare a function pure
+  only if such calls are harmless.
 - **Timeout and cancellation are polled**, every 1024 counted instructions
   (statements plus some builtin steps) and inside long builtins. A single
   expensive operation between two polls (for example one regex or string

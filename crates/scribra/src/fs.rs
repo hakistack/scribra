@@ -3,7 +3,7 @@
 use std::fmt;
 use std::path::{Component, Path, PathBuf};
 
-use crate::{IncludeRequest, TemplateLoader};
+use crate::{CachePolicy, IncludeRequest, TemplateLoader};
 
 /// Loads included templates from one or more root directories.
 ///
@@ -21,7 +21,7 @@ pub struct FileSystemLoader {
     roots: Vec<PathBuf>,
     extensions: Vec<String>,
     max_file_size: u64,
-    immutable: bool,
+    policy: CachePolicy,
 }
 
 impl fmt::Debug for FileSystemLoader {
@@ -30,7 +30,7 @@ impl fmt::Debug for FileSystemLoader {
             .field("roots", &self.roots)
             .field("extensions", &self.extensions)
             .field("max_file_size", &self.max_file_size)
-            .field("immutable", &self.immutable)
+            .field("policy", &self.policy)
             .finish()
     }
 }
@@ -42,7 +42,7 @@ impl FileSystemLoader {
             roots: vec![root.as_ref().canonicalize()?],
             extensions: Vec::new(),
             max_file_size: 16 * 1024 * 1024,
-            immutable: false,
+            policy: CachePolicy::Fingerprint,
         })
     }
 
@@ -66,16 +66,39 @@ impl FileSystemLoader {
     }
 
     /// Declares that the template files will not change while the engine
-    /// runs (default `false`). The engine then keeps each included
-    /// template compiled and reuses it across renders instead of reading
-    /// and parsing the file every time (see
-    /// [`EngineBuilder::include_cache`](crate::EngineBuilder::include_cache)).
-    /// Names are still resolved against the filesystem on every include.
-    /// After changing a file, call
+    /// runs (default `false`): the engine then reuses each compiled
+    /// template without even checking the file
+    /// ([`CachePolicy::Immutable`]). Names are still resolved against the
+    /// filesystem on every include. After changing a file, call
     /// [`Engine::clear_include_cache`](crate::Engine::clear_include_cache).
+    /// `false` restores the default, [`CachePolicy::Fingerprint`].
     pub fn immutable(mut self, immutable: bool) -> Self {
-        self.immutable = immutable;
+        self.policy = if immutable { CachePolicy::Immutable } else { CachePolicy::Fingerprint };
         self
+    }
+
+    /// How the engine's cache stays current with the files (see
+    /// [`EngineBuilder::include_cache`](crate::EngineBuilder::include_cache)).
+    ///
+    /// The default, [`CachePolicy::Fingerprint`], checks each file's
+    /// modification time and size (and inode, on Unix) on every include and
+    /// reuses the compiled template while they are unchanged: one `stat`
+    /// instead of reading and parsing the file. A file rewritten with the
+    /// same size within the filesystem's timestamp resolution would be
+    /// missed; [`CachePolicy::Content`] reads the file every time and
+    /// compares the text instead.
+    pub fn cache_policy(mut self, policy: CachePolicy) -> Self {
+        self.policy = policy;
+        self
+    }
+
+    fn check_inside(&self, path: &Path) -> Result<(), String> {
+        // Only paths produced by `resolve` (inside a root) are served.
+        if self.roots.iter().any(|root| path.starts_with(root)) {
+            Ok(())
+        } else {
+            Err(format!("Template path `{}` is outside the template roots", path.display()))
+        }
     }
 
     fn validate(name: &str) -> Result<&Path, String> {
@@ -131,10 +154,7 @@ impl TemplateLoader for FileSystemLoader {
 
     fn load(&self, path: &str) -> Result<Option<String>, String> {
         let path = Path::new(path);
-        // Only paths produced by `resolve` (inside a root) are served.
-        if !self.roots.iter().any(|root| path.starts_with(root)) {
-            return Err(format!("Template path `{}` is outside the template roots", path.display()));
-        }
+        self.check_inside(path)?;
         let metadata = std::fs::metadata(path).map_err(|e| format!("Unable to read `{}`: {e}", path.display()))?;
         if metadata.len() > self.max_file_size {
             return Err(format!(
@@ -147,6 +167,30 @@ impl TemplateLoader for FileSystemLoader {
     }
 
     fn is_immutable(&self) -> bool {
-        self.immutable
+        self.policy == CachePolicy::Immutable
+    }
+
+    fn cache_policy(&self) -> CachePolicy {
+        self.policy
+    }
+
+    fn fingerprint(&self, path: &str) -> Result<Option<u64>, String> {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+
+        let path = Path::new(path);
+        self.check_inside(path)?;
+        // a missing file has no fingerprint: loading it reports the error
+        let Ok(metadata) = std::fs::metadata(path) else { return Ok(None) };
+        let Ok(modified) = metadata.modified() else { return Ok(None) };
+        let mut hasher = DefaultHasher::new();
+        modified.hash(&mut hasher);
+        metadata.len().hash(&mut hasher);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            metadata.ino().hash(&mut hasher);
+            metadata.dev().hash(&mut hasher);
+        }
+        Ok(Some(hasher.finish()))
     }
 }

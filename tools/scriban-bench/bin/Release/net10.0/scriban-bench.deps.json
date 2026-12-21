@@ -1,0 +1,41 @@
+{
+  "runtimeTarget": {
+    "name": ".NETCoreApp,Version=v10.0",
+    "signature": ""
+  },
+  "compilationOptions": {},
+  "targets": {
+    ".NETCoreApp,Version=v10.0": {
+      "scriban-bench/1.0.0": {
+        "dependencies": {
+          "Scriban": "7.6.1"
+        },
+        "runtime": {
+          "scriban-bench.dll": {}
+        }
+      },
+      "Scriban/7.6.1": {
+        "runtime": {
+          "lib/net8.0/Scriban.dll": {
+            "assemblyVersion": "7.0.0.0",
+            "fileVersion": "7.6.1.0"
+          }
+        }
+      }
+    }
+  },
+  "libraries": {
+    "scriban-bench/1.0.0": {
+      "type": "project",
+      "serviceable": false,
+      "sha512": ""
+    },
+    "Scriban/7.6.1": {
+      "type": "package",
+      "serviceable": true,
+      "sha512": "sha512-EHEiHXenLu4qbPE+pplWzPKX937juMGW5BPVCHF8pyllWvQP0H57BAtWxiyMTk4G+aKH8iHLKgcoYSHemP6DJg==",
+      "path": "scriban/7.6.1",
+      "hashPath": "scriban.7.6.1.nupkg.sha512"
+    }
+  }
+}

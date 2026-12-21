@@ -336,18 +336,34 @@ pub(crate) fn namespace() -> Object {
             // UTF-16 length of `out[..counted]`, extended by what each match
             // adds, so the limit check stays linear in the output
             let (mut units, mut counted) = (0usize, 0usize);
-            for (n, caps) in compiled.regex.captures_iter(text).enumerate() {
-                if n & 0x3ff == 0x3ff {
-                    ctx.check_cancelled(args.span())?;
+            if !replacement.contains('$') {
+                for (n, m) in compiled.regex.find_iter(text).enumerate() {
+                    if n & 0x3ff == 0x3ff {
+                        ctx.check_cancelled(args.span())?;
+                    }
+                    out.push_str(&text[last..m.start()]);
+                    out.push_str(replacement);
+                    last = m.end();
+                    if limit > 0 {
+                        units += utf16_len(&out[counted..]);
+                        counted = out.len();
+                        verify_len(ctx, args, units as u64)?;
+                    }
                 }
-                let m = caps.get(0).map_or(0..0, |m| m.range());
-                out.push_str(&text[last..m.start]);
-                expand(&compiled, &caps, text, replacement, &mut out);
-                last = m.end;
-                if limit > 0 {
-                    units += utf16_len(&out[counted..]);
-                    counted = out.len();
-                    verify_len(ctx, args, units as u64)?;
+            } else {
+                for (n, caps) in compiled.regex.captures_iter(text).enumerate() {
+                    if n & 0x3ff == 0x3ff {
+                        ctx.check_cancelled(args.span())?;
+                    }
+                    let m = caps.get(0).map_or(0..0, |m| m.range());
+                    out.push_str(&text[last..m.start]);
+                    expand(&compiled, &caps, text, replacement, &mut out);
+                    last = m.end;
+                    if limit > 0 {
+                        units += utf16_len(&out[counted..]);
+                        counted = out.len();
+                        verify_len(ctx, args, units as u64)?;
+                    }
                 }
             }
             out.push_str(&text[last..]);

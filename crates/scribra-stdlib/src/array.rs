@@ -62,6 +62,24 @@ fn step(ctx: &mut Context<'_>, span: Span) -> Result<()> {
     ctx.step_loop_internal(span, 1)
 }
 
+fn format_i64_slice(value: i64, buf: &mut [u8; 20]) -> &str {
+    let mut n = value.unsigned_abs();
+    let mut start = buf.len();
+    loop {
+        start -= 1;
+        buf[start] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    if value < 0 {
+        start -= 1;
+        buf[start] = b'-';
+    }
+    std::str::from_utf8(&buf[start..]).unwrap_or_default()
+}
+
 pub(crate) fn namespace() -> Object {
     let ns = Ns::new("array");
     ns.add("add", &[req("list", Enumerable), req("value", Any)], |ctx, args| {
@@ -156,7 +174,7 @@ pub(crate) fn namespace() -> Object {
         let span = args.span();
         let mut out = Vec::with_capacity(list.len());
         for item in list {
-            out.push(ctx.call_function(&function, vec![item], span)?);
+            out.push(ctx.call_function_1(&function, item, span)?);
         }
         Ok(iterator(ctx, out))
     });
@@ -170,7 +188,7 @@ pub(crate) fn namespace() -> Object {
         let span = args.span();
         let mut out = Vec::new();
         for item in list {
-            let keep = ctx.call_function(&function, vec![item.clone()], span)?;
+            let keep = ctx.call_function_1(&function, item.clone(), span)?;
             if scribra_runtime::convert::to_bool(&keep) {
                 out.push(item);
             }
@@ -208,12 +226,11 @@ pub(crate) fn namespace() -> Object {
                 return Ok(Value::from(""));
             }
             let function = callback(ctx, args, 2)?;
-            let delimiter = opt_str(args.get(1)).unwrap_or("").to_string();
+            let delim_val = args.take(1);
+            let delimiter = opt_str(&delim_val).unwrap_or("");
+            let delim_units = crate::util::utf16_len(delimiter);
             let limit = ctx.limits.limit_to_string;
             let span = args.span();
-            let list = items(ctx, args, 0)?;
-            let mut text = String::new();
-            let mut text_len = 0usize;
             let check = |current: usize, extra: usize| -> Result<()> {
                 if limit > 0 && extra > 0 && current + extra > limit {
                     return Err(scribra_runtime::RuntimeError::new(
@@ -223,19 +240,98 @@ pub(crate) fn namespace() -> Object {
                 }
                 Ok(())
             };
+            // Fast path: no callback function; format common scalar values directly
+            // without allocating a temporary `String` per item, and iterate sealed
+            // arrays without copying their `Vec<Value>`.
+            if function.is_none() {
+                let list_val = args.take(0);
+                let owned_list;
+                let slice: &[Value] = match &list_val {
+                    Value::Array(a) => match a.sealed_items() {
+                        Some(items) => {
+                            count_items(ctx, span, items.len())?;
+                            items
+                        }
+                        None => {
+                            owned_list = enumerate(ctx, span, &list_val)?;
+                            &owned_list
+                        }
+                    },
+                    _ => {
+                        owned_list = enumerate(ctx, span, &list_val)?;
+                        &owned_list
+                    }
+                };
+                let mut text = String::new();
+                let mut text_len = 0usize;
+                for (i, item) in slice.iter().enumerate() {
+                    if i > 0 {
+                        check(text_len, delim_units)?;
+                        text.push_str(delimiter);
+                        text_len += delim_units;
+                    }
+                    let max = ctx.limits.limit_to_string;
+                    let short_ok = max == 0 || max > 32;
+                    match item {
+                        Value::Null | Value::Empty => {}
+                        Value::String(s) if max == 0 || s.len() < max || crate::util::utf16_len(s) < max => {
+                            let n = crate::util::utf16_len(s);
+                            check(text_len, n)?;
+                            text.push_str(s);
+                            text_len += n;
+                        }
+                        Value::Bool(b) if short_ok => {
+                            let s = if *b { "true" } else { "false" };
+                            check(text_len, s.len())?;
+                            text.push_str(s);
+                            text_len += s.len();
+                        }
+                        Value::Int(v) if short_ok => {
+                            let mut buf = [0u8; 20];
+                            let s = format_i64_slice(*v, &mut buf);
+                            check(text_len, s.len())?;
+                            text.push_str(s);
+                            text_len += s.len();
+                        }
+                        Value::Double(d) if short_ok => {
+                            let mut buf = [0u8; 32];
+                            let s = scribra_syntax::numfmt::write_f64(*d, &mut buf);
+                            check(text_len, s.len())?;
+                            text.push_str(s);
+                            text_len += s.len();
+                        }
+                        Value::Float(f) if short_ok => {
+                            let mut buf = [0u8; 32];
+                            let s = scribra_syntax::numfmt::write_f32(*f, &mut buf);
+                            check(text_len, s.len())?;
+                            text.push_str(s);
+                            text_len += s.len();
+                        }
+                        other => {
+                            if let Some(part) = ctx.to_string(other)? {
+                                let n = crate::util::utf16_len(&part);
+                                check(text_len, n)?;
+                                text.push_str(&part);
+                                text_len += n;
+                            }
+                        }
+                    }
+                }
+                return Ok(Value::from(text));
+            }
+            let f = function.as_ref().expect("checked");
+            let list = items(ctx, args, 0)?;
+            let mut text = String::new();
+            let mut text_len = 0usize;
             for (i, item) in list.iter().enumerate() {
                 if i > 0 {
-                    let d = crate::util::utf16_len(&delimiter);
-                    check(text_len, d)?;
-                    text.push_str(&delimiter);
-                    text_len += d;
+                    check(text_len, delim_units)?;
+                    text.push_str(delimiter);
+                    text_len += delim_units;
                 }
-                let mut part = ctx.to_string(item)?;
-                if let Some(f) = &function {
-                    let result = ctx.call_function(f, vec![part.map_or(Value::Null, Value::from)], span)?;
-                    part = ctx.to_string(&result)?;
-                }
-                if let Some(part) = part {
+                let part = ctx.to_string(item)?;
+                let result = ctx.call_function(f, vec![part.map_or(Value::Null, Value::from)], span)?;
+                if let Some(part) = ctx.to_string(&result)? {
                     let n = crate::util::utf16_len(&part);
                     check(text_len, n)?;
                     text.push_str(&part);
@@ -269,21 +365,43 @@ pub(crate) fn namespace() -> Object {
         Ok(iterator(ctx, list))
     });
     ns.add("map", &[req("list", Any), req("member", Str)], |ctx, args| {
-        let list = args.get(0).clone();
-        let Some(name) = opt_str(args.get(1)).map(str::to_string) else { return Ok(iterator(ctx, Vec::new())) };
+        let list = args.take(0);
+        let name_val = args.take(1);
+        let Some(name) = opt_str(&name_val) else { return Ok(iterator(ctx, Vec::new())) };
         let span = args.span();
         let mut out = Vec::new();
         match &list {
             Value::Null => {}
-            Value::Array(_) | Value::Range(_) | Value::String(_) | Value::Object(_) => {
-                for item in enumerate(ctx, span, &list)? {
-                    if let Some(v) = member(ctx, &item, &name, span)? {
+            Value::Array(a) => {
+                if let Some(slice) = a.sealed_items() {
+                    count_items(ctx, span, slice.len())?;
+                    out.reserve(slice.len());
+                    for item in slice {
+                        if let Some(v) = member(ctx, item, name, span)? {
+                            out.push(v);
+                        }
+                    }
+                } else {
+                    let items = enumerate(ctx, span, &list)?;
+                    out.reserve(items.len());
+                    for item in items {
+                        if let Some(v) = member(ctx, &item, name, span)? {
+                            out.push(v);
+                        }
+                    }
+                }
+            }
+            Value::Range(_) | Value::String(_) | Value::Object(_) => {
+                let items = enumerate(ctx, span, &list)?;
+                out.reserve(items.len());
+                for item in items {
+                    if let Some(v) = member(ctx, &item, name, span)? {
                         out.push(v);
                     }
                 }
             }
             other => {
-                if let Some(v) = member(ctx, other, &name, span)? {
+                if let Some(v) = member(ctx, other, name, span)? {
                     out.push(v);
                 }
             }
@@ -341,7 +459,8 @@ pub(crate) fn namespace() -> Object {
         }))
     });
     ns.add("sort", &[req("list", Any), opt("member", Str, Value::Null)], |ctx, args| {
-        let list = args.get(0).clone();
+        let list = args.take(0);
+        let member_val = args.take(1);
         let span = args.span();
         let mut values = match &list {
             Value::Null => return Ok(iterator(ctx, Vec::new())),
@@ -351,16 +470,18 @@ pub(crate) fn namespace() -> Object {
         if values.is_empty() {
             return Ok(array(ctx, Vec::new()));
         }
-        let member_name = opt_str(args.get(1)).unwrap_or("").to_string();
-        let keys: Vec<Value> = if member_name.is_empty() {
-            values.clone()
-        } else {
-            let mut keys = Vec::with_capacity(values.len());
-            for v in &values {
-                keys.push(sort_value(ctx, v, &member_name, span)?);
+        let member_name = opt_str(&member_val).unwrap_or("");
+        if member_name.is_empty() {
+            if !sortable(&values) {
+                return Err(fail(args, "Failed to compare two elements in the array."));
             }
-            keys
-        };
+            values.sort_by(|a, b| sort_compare(a, b).unwrap_or(std::cmp::Ordering::Equal));
+            return Ok(array(ctx, values));
+        }
+        let mut keys = Vec::with_capacity(values.len());
+        for v in &values {
+            keys.push(sort_value(ctx, v, member_name, span)?);
+        }
         // The reference engine reports only the outer message; the
         // comparison failure ("Object must be of type X.") is its inner
         // exception, which users do not see. The keys are checked before

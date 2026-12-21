@@ -30,7 +30,7 @@ jobs:
       # Compatibility, differential (recorded answers), security and integration suites.
       - run: cargo test --workspace --all-features
       - run: cargo test -p scribra --no-default-features
-      - run: cargo build -p scribra --examples
+      - run: cargo build -p scribra --examples --all-features
 
   lint:
     runs-on: ubuntu-latest
@@ -69,6 +69,7 @@ jobs:
           for example in basic serde engine expression script host_function; do
             cargo run -p scribra --example "$example"
           done
+          cargo run -p scribra --example async --features async
 
   supply-chain:
     runs-on: ubuntu-latest
