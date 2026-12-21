@@ -31,6 +31,7 @@ marked as an intentional divergence say how the divergence is tested.
 | [0021](0021-engine-include-cache.md) | Engine-level cache of compiled included templates | Accepted |
 | [0022](0022-no-bytecode-vm-yet.md) | Keep the tree-walking interpreter; no bytecode VM for now | Accepted |
 | [0023](0023-sealed-collections-and-scope-cache.md) | Sealed collections, render-owned loop variables and a scope cache | Accepted (amends 0007) |
+| [0024](0024-host-data-read-in-place.md) | Host data read in place | Accepted |
 
 ## Intentional divergences at a glance
 

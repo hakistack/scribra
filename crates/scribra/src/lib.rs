@@ -41,8 +41,8 @@ use std::sync::{Arc, OnceLock};
 pub use scribra_runtime::loader::IncludeRequest;
 pub use scribra_runtime::{
     Args, Array, CancellationToken, Capabilities, Context, DateTime, Environment, ErrorKind, FromValue, Function,
-    IncludeCache, IntoFunction, IntoResult, Limits, MemoryLoader, Object, Options, Output, ParamInfo, ParamKind, Range,
-    RuntimeError, Signature, TemplateLoader, TimeSpan, Value, VarParams,
+    HostData, HostValue, IncludeCache, IntoFunction, IntoResult, Limits, MemoryLoader, Object, Options, Output,
+    ParamInfo, ParamKind, Range, RuntimeError, Signature, TemplateLoader, TimeSpan, Value, VarParams,
 };
 pub use scribra_syntax::{
     self as syntax, Diagnostic, Diagnostics, Language, ParserOptions, ScriptMode, SourceFile, Span,

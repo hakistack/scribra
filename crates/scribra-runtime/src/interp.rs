@@ -1818,6 +1818,14 @@ fn walk_members(ctx: &Context<'_>, value: &Value, names: &[&str], scope: Option<
         return Some(value.clone());
     };
     let Value::Object(object) = value else { return None };
+    // a host object (ADR 0024): the member alone, from the host
+    if let Some(member) = object.host_member(name) {
+        let member = member?;
+        if rest.is_empty() {
+            return Some(member);
+        }
+        return (!matches!(member, Value::Function(_))).then(|| walk_members(ctx, &member, rest, scope)).flatten();
+    }
     let hint = ctx.member_hint(name);
     let next = match object.sealed_get_hinted(name, hint) {
         Some(member) => member?,
@@ -2145,6 +2153,13 @@ impl LoopWindow {
     /// The `k`-th item the loop visits and whether it is the last one, or
     /// `None` past the end. An array is read under one lock.
     fn next(&self, ctx: &mut Context<'_>, k: usize) -> Option<(Value, bool)> {
+        if let LoopItems::Fixed { source: LoopSource::Range(r), start, len, reversed: false } = &self.items {
+            // a range in order (`for i in 1..n`): no collection to read
+            if k >= *len {
+                return None;
+            }
+            return r.get(start + k).map(|item| (item, k + 1 >= *len));
+        }
         if let LoopItems::Live { source: LoopSource::Array(a), skip, take, .. } = &self.items {
             if take.is_some_and(|t| k >= t) {
                 return None;
@@ -2161,6 +2176,10 @@ impl LoopWindow {
     /// [`Self::modified`]) and whether `k` is now the last item. An array
     /// is read under one lock.
     fn after(&self, k: usize) -> (bool, bool) {
+        if let LoopItems::Fixed { len, .. } = &self.items {
+            // an immutable source: nothing to move
+            return (false, k + 1 >= *len);
+        }
         if let LoopItems::Live { source: LoopSource::Array(a), skip, take, version } = &self.items {
             let (len, now) = a.len_and_version();
             let modified = version.is_some_and(|v| !take.is_some_and(|t| k + 1 >= t) && now != v);

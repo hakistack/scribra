@@ -21,6 +21,7 @@ use num_bigint::BigInt;
 use rust_decimal::Decimal;
 
 use crate::function::Function;
+use crate::host::{HostData, HostValue};
 use crate::time::{DateTime, TimeSpan};
 
 /// A runtime value.
@@ -518,9 +519,23 @@ pub(crate) struct ArrayData {
     iterator: bool,
     /// Extra named members (`arr.foo = 1`), rarely used.
     members: Option<IndexMap<Arc<str>, Value>>,
+    /// An array node of host data (ADR 0024); `items` is then empty and
+    /// [`ArrayData::list`] reads the node.
+    host: Option<Box<HostArray>>,
     /// Bumped by every change to `items`, like a .NET `List<T>` version:
     /// a `for` loop that enumerates the array directly fails when it moves.
     version: u64,
+}
+
+impl ArrayData {
+    /// The items to read: a host node's converted items.
+    #[inline]
+    fn list(&self) -> &[Value] {
+        match &self.host {
+            Some(host) => host.converted(),
+            None => &self.items,
+        }
+    }
 }
 
 /// A shared, growable array of values.
@@ -541,7 +556,14 @@ impl Array {
 
     /// Creates an array from values.
     pub fn from_vec(items: Vec<Value>) -> Self {
-        Array(Arc::new(Storage::new(ArrayData { items, readonly: false, iterator: false, members: None, version: 0 })))
+        Array(Arc::new(Storage::new(ArrayData {
+            items,
+            readonly: false,
+            iterator: false,
+            members: None,
+            version: 0,
+            host: None,
+        })))
     }
 
     /// Creates a sealed array (see [`Value::seal`]): read-only for good and
@@ -551,7 +573,16 @@ impl Array {
         for item in items.iter().filter(|v| v.is_collection()) {
             item.seal();
         }
-        let data = ArrayData { items, readonly: true, iterator: false, members: None, version: 0 };
+        let data = ArrayData { items, readonly: true, iterator: false, members: None, version: 0, host: None };
+        Array(Arc::new(Storage::new_sealed(data, ArrayData { readonly: true, ..ArrayData::default() })))
+    }
+
+    /// An array node of host data, read in place (ADR 0024, [`HostData`]):
+    /// sealed; a `for` loop reads its items one by one, anything else
+    /// converts it once.
+    pub fn host(data: Arc<dyn HostData>, node: u32) -> Self {
+        let host = HostArray { node: HostRef { data, node }, converted: OnceLock::new() };
+        let data = ArrayData { readonly: true, host: Some(Box::new(host)), ..ArrayData::default() };
         Array(Arc::new(Storage::new_sealed(data, ArrayData { readonly: true, ..ArrayData::default() })))
     }
 
@@ -574,8 +605,13 @@ impl Array {
     }
 
     /// Number of items.
+    #[inline]
     pub fn len(&self) -> usize {
-        self.0.read().items.len()
+        let data = self.0.read();
+        match &data.host {
+            Some(host) => host.len(),
+            None => data.items.len(),
+        }
     }
 
     /// `true` when there are no items.
@@ -585,19 +621,29 @@ impl Array {
 
     /// Returns the item at `index`.
     pub fn get(&self, index: usize) -> Option<Value> {
-        self.0.read().items.get(index).cloned()
+        self.0.read().list().get(index).cloned()
     }
 
     /// The item at `index` and the number of items, read under one lock.
+    /// A `for` loop reads its items this way: a host array (ADR 0024) gives
+    /// them without being converted.
+    #[inline]
     pub(crate) fn get_with_len(&self, index: usize) -> (Option<Value>, usize) {
         let data = self.0.read();
-        (data.items.get(index).cloned(), data.items.len())
+        match &data.host {
+            Some(host) => (host.item(index), host.len()),
+            None => (data.items.get(index).cloned(), data.items.len()),
+        }
     }
 
     /// The number of items and [`Self::version`], read under one lock.
+    #[inline]
     pub(crate) fn len_and_version(&self) -> (usize, u64) {
         let data = self.0.read();
-        (data.items.len(), data.version)
+        match &data.host {
+            Some(host) => (host.len(), data.version),
+            None => (data.items.len(), data.version),
+        }
     }
 
     /// Sets the item at `index`, growing the array with `null`s if needed
@@ -680,15 +726,16 @@ impl Array {
 
     /// A snapshot of the items (cheap: values are reference counted).
     pub fn to_vec(&self) -> Vec<Value> {
-        self.0.read().items.clone()
+        self.0.read().list().to_vec()
     }
 
     /// Copies the items in `range` (clamped to the current length).
     pub fn to_vec_range(&self, range: std::ops::Range<usize>) -> Vec<Value> {
         let data = self.0.read();
-        let end = range.end.min(data.items.len());
+        let items = data.list();
+        let end = range.end.min(items.len());
         let start = range.start.min(end);
-        data.items[start..end].to_vec()
+        items[start..end].to_vec()
     }
 
     /// Modification counter of the items (see [`Object::version`]).
@@ -699,7 +746,7 @@ impl Array {
     /// Runs `f` with a borrowed view of the items. `f` must not call back
     /// into the script engine.
     pub fn with_items<R>(&self, f: impl FnOnce(&[Value]) -> R) -> R {
-        f(&self.0.read().items)
+        f(self.0.read().list())
     }
 
     /// Whether the array is read-only.
@@ -743,7 +790,7 @@ impl Array {
     /// the array is not sealed.
     #[inline]
     pub fn sealed_items(&self) -> Option<&[Value]> {
-        self.0.sealed().map(|d| d.items.as_slice())
+        self.0.sealed().map(|d| d.list())
     }
 
     /// Reference identity.
@@ -760,11 +807,12 @@ impl Array {
     pub fn shallow_clone(&self) -> Array {
         let data = self.0.read();
         Array(Arc::new(Storage::new(ArrayData {
-            items: data.items.clone(),
+            items: data.list().to_vec(),
             readonly: false,
             iterator: false,
             members: data.members.clone(),
             version: 0,
+            host: None,
         })))
     }
 
@@ -921,6 +969,127 @@ impl std::hash::Hasher for FixedHasher {
 enum Members {
     Small(Vec<(Arc<str>, Slot)>),
     Large(LargeMembers),
+    /// An object node of host data (ADR 0024), converted on first use by
+    /// anything but a member read ([`Members::resolved`]).
+    Host(HostMembers),
+}
+
+/// A node of [`HostData`] (ADR 0024).
+#[derive(Clone)]
+pub(crate) struct HostRef {
+    data: Arc<dyn HostData>,
+    node: u32,
+}
+
+impl fmt::Debug for HostRef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "HostRef({})", self.node)
+    }
+}
+
+impl HostRef {
+    fn resolve(&self, value: HostValue) -> Value {
+        match value {
+            HostValue::Value(value) => {
+                if value.is_collection() {
+                    value.seal();
+                }
+                value
+            }
+            HostValue::Object(node) => Value::Object(Object::host(Arc::clone(&self.data), node)),
+            HostValue::Array(node) => Value::Array(Array::host(Arc::clone(&self.data), node)),
+        }
+    }
+
+    fn member(&self, name: &str) -> Option<Value> {
+        self.data.member(self.node, name).map(|v| self.resolve(v))
+    }
+
+    fn item(&self, index: usize) -> Option<Value> {
+        self.data.item(self.node, index).map(|v| self.resolve(v))
+    }
+
+    fn len(&self) -> usize {
+        self.data.len(self.node)
+    }
+
+    /// The object node converted: its members in order.
+    fn members(&self) -> Members {
+        let keys = self.data.keys(self.node);
+        let mut members = Members::with_capacity(keys.len());
+        for key in keys {
+            if let Some(value) = self.member(&key) {
+                members.insert(key, Slot { value, readonly: false });
+            }
+        }
+        members
+    }
+
+    /// The array node converted: its items in order.
+    fn items(&self) -> Vec<Value> {
+        (0..self.len()).map(|i| self.item(i).unwrap_or(Value::Null)).collect()
+    }
+}
+
+/// [`Members::Host`]: the node and, once converted, its members.
+#[derive(Clone, Debug)]
+struct HostMembers {
+    node: HostRef,
+    converted: OnceLock<Box<Members>>,
+}
+
+impl HostMembers {
+    /// Member `name`, from the converted members once there are some.
+    #[cold]
+    #[inline(never)]
+    fn member(&self, name: &str) -> Option<Value> {
+        match self.converted.get() {
+            Some(members) => members.get(name).map(|slot| slot.value.clone()),
+            None => self.node.member(name),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn converted(&self) -> &Members {
+        self.converted.get_or_init(|| Box::new(self.node.members()))
+    }
+}
+
+/// [`ArrayData::host`]: the node and, once converted, its items.
+#[derive(Debug)]
+struct HostArray {
+    node: HostRef,
+    converted: OnceLock<Vec<Value>>,
+}
+
+impl HostArray {
+    #[cold]
+    #[inline(never)]
+    fn converted(&self) -> &[Value] {
+        self.converted.get_or_init(|| self.node.items())
+    }
+
+    /// The length, without converting the node.
+    #[cold]
+    #[inline(never)]
+    fn len(&self) -> usize {
+        match self.converted.get() {
+            Some(items) => items.len(),
+            None => self.node.len(),
+        }
+    }
+
+    /// Item `index`, without converting the node: a new host collection
+    /// for a child node until the array is converted.
+    #[cold]
+    #[inline(never)]
+    fn item(&self, index: usize) -> Option<Value> {
+        match self.converted.get() {
+            Some(items) => items.get(index).cloned(),
+            None => (index < self.node.len()).then(|| self.node.item(index).unwrap_or(Value::Null)),
+        }
+    }
 }
 
 /// The map of a big object, with a 64-bit filter of its names: a name whose
@@ -1022,10 +1191,28 @@ impl Members {
         }
     }
 
-    fn len(&self) -> usize {
+    /// The members to read: a host node's converted members.
+    #[inline]
+    fn resolved(&self) -> &Members {
         match self {
+            Members::Host(host) => host.converted(),
+            members => members,
+        }
+    }
+
+    /// Before a change: a host node becomes its converted members (never
+    /// reached through a sealed object, which is never changed).
+    fn own(&mut self) {
+        if let Members::Host(host) = self {
+            *self = host.converted().clone();
+        }
+    }
+
+    fn len(&self) -> usize {
+        match self.resolved() {
             Members::Small(v) => v.len(),
             Members::Large(m) => m.len(),
+            Members::Host(_) => 0,
         }
     }
 
@@ -1038,9 +1225,10 @@ impl Members {
     }
 
     fn get(&self, key: &str) -> Option<&Slot> {
-        match self {
+        match self.resolved() {
             Members::Small(v) => Self::position(v, key).map(|i| &v[i].1),
             Members::Large(m) => m.get(key),
+            Members::Host(_) => None,
         }
     }
 
@@ -1049,7 +1237,7 @@ impl Members {
     /// same members in the same order. A wrong hint costs one comparison.
     #[inline]
     fn get_hinted(&self, key: &str, hint: &std::cell::Cell<u8>) -> Option<&Slot> {
-        match self {
+        match self.resolved() {
             Members::Small(v) => {
                 if let Some((name, slot)) = v.get(usize::from(hint.get()))
                     && same_name(name, key)
@@ -1061,33 +1249,40 @@ impl Members {
                 Some(&v[i].1)
             }
             Members::Large(m) => m.get(key),
+            Members::Host(_) => None,
         }
     }
 
     fn get_mut(&mut self, key: &str) -> Option<&mut Slot> {
+        self.own();
         match self {
             Members::Small(v) => Self::position(v, key).map(|i| &mut v[i].1),
             Members::Large(m) => m.get_mut(key),
+            Members::Host(_) => None,
         }
     }
 
     fn slot_at_mut(&mut self, index: usize) -> Option<&mut Slot> {
+        self.own();
         match self {
             Members::Small(v) => v.get_mut(index).map(|(_, s)| s),
             Members::Large(m) => m.get_index_mut(index).map(|(_, s)| s),
+            Members::Host(_) => None,
         }
     }
 
     fn get_index(&self, index: usize) -> Option<(&Arc<str>, &Slot)> {
-        match self {
+        match self.resolved() {
             Members::Small(v) => v.get(index).map(|(k, s)| (k, s)),
             Members::Large(m) => m.get_index(index),
+            Members::Host(_) => None,
         }
     }
 
     /// Inserts or replaces a member; returns the replaced slot. A new
     /// member goes last.
     fn insert(&mut self, key: Arc<str>, slot: Slot) -> Option<Slot> {
+        self.own();
         match self {
             Members::Small(v) => {
                 if let Some(i) = Self::position(v, &key) {
@@ -1110,11 +1305,13 @@ impl Members {
                 }
                 m.insert(key, slot)
             }
+            Members::Host(_) => None,
         }
     }
 
     /// Moves a big read-only object to the fixed hasher (see [`NameMap`]).
     fn freeze(&mut self) {
+        self.own();
         if let Members::Large(m) = self
             && !m.hasher().is_fixed()
         {
@@ -1130,16 +1327,19 @@ impl Members {
 
     /// Removes a member, keeping the order of the others.
     fn shift_remove(&mut self, key: &str) -> Option<Slot> {
+        self.own();
         match self {
             Members::Small(v) => Self::position(v, key).map(|i| v.remove(i).1),
             Members::Large(m) => m.shift_remove(key),
+            Members::Host(_) => None,
         }
     }
 
     fn iter(&self) -> impl Iterator<Item = (&Arc<str>, &Slot)> + '_ {
-        let (small, large) = match self {
+        let (small, large) = match self.resolved() {
             Members::Small(v) => (Some(v.iter().map(|(k, s)| (k, s))), None),
             Members::Large(m) => (None, Some(m.iter())),
+            Members::Host(_) => (None, None),
         };
         small.into_iter().flatten().chain(large.into_iter().flatten())
     }
@@ -1205,6 +1405,23 @@ impl Object {
         }
         let data = ObjectData { map, readonly: true, version: 0 };
         Object(Arc::new(Storage::new_sealed(data, ObjectData { readonly: true, ..ObjectData::default() })))
+    }
+
+    /// An object node of host data, read in place (ADR 0024, [`HostData`]):
+    /// sealed; a member read asks the host for that member, anything else
+    /// converts the node once.
+    pub fn host(data: Arc<dyn HostData>, node: u32) -> Self {
+        let members = Members::Host(HostMembers { node: HostRef { data, node }, converted: OnceLock::new() });
+        let data = ObjectData { map: members, readonly: true, version: 0 };
+        Object(Arc::new(Storage::new_sealed(data, ObjectData { readonly: true, ..ObjectData::default() })))
+    }
+
+    /// Member `name` of a host object read in place: `None` when this is
+    /// not a host object, `Some(None)` when it has no such member.
+    #[inline]
+    pub(crate) fn host_member(&self, name: &str) -> Option<Option<Value>> {
+        let Members::Host(host) = &self.0.sealed()?.map else { return None };
+        Some(host.member(name))
     }
 
     /// Number of members.
@@ -1319,6 +1536,7 @@ impl Object {
                     _ => Members::position(v, key),
                 },
                 Members::Large(m) => m.get_index_of(key),
+                Members::Host(_) => None,
             };
             match at.and_then(|i| data.map.slot_at_mut(i).map(|slot| (i, slot))) {
                 Some((i, slot)) => {

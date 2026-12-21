@@ -61,6 +61,12 @@ All notable changes to this project are documented here. The format follows
   - `EngineBuilder::include_cache` (capacity, `0` turns it off);
   - `Engine::clear_include_cache`, `IncludeCache`, `DEFAULT_INCLUDE_CACHE`
     and `Environment::include_cache`.
+- Host data read in place (ADR 0024): `HostData` and `HostValue`
+  (re-exported by `scribra`), `Object::host` and `Array::host`. A host that
+  keeps its model behind an `Arc` lends it to templates without converting
+  it per render: member reads and `for` loops ask the host for the member or
+  item alone; any other use converts that node once into a sealed
+  collection. Host collections are sealed.
 
 ### Fixed
 

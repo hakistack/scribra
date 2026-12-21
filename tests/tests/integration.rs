@@ -675,3 +675,149 @@ mod include_cache {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+/// Host data read in place (ADR 0024) renders exactly like the same data
+/// converted to values.
+mod host_data {
+    use super::*;
+    use scribra::{Array, HostData, HostValue, Object};
+
+    /// A root object (node 0) with `title`, `rows` (node 1, an array) and
+    /// `meta` (node 2, an object); row `i` is node `10 + i`, with `name`,
+    /// `n`, `active` and `address` (node `100 + i`, with `city`).
+    struct Rows(Vec<(String, i64, bool)>);
+
+    impl HostData for Rows {
+        fn member(&self, node: u32, name: &str) -> Option<HostValue> {
+            match (node, name) {
+                (0, "title") => Some("Report".into()),
+                (0, "rows") => Some(HostValue::Array(1)),
+                (0, "meta") => Some(HostValue::Object(2)),
+                (2, "tags") => Some(HostValue::Value(Value::from(vec![Value::from("x"), Value::from("y")]))),
+                (10..100, _) => {
+                    let (name_, n, active) = self.0.get(node as usize - 10)?;
+                    match name {
+                        "name" => Some(name_.as_str().into()),
+                        "n" => Some((*n).into()),
+                        "active" => Some((*active).into()),
+                        "address" => Some(HostValue::Object(node + 90)),
+                        _ => None,
+                    }
+                }
+                (100.., "city") => Some(format!("city{}", node - 100).into()),
+                _ => None,
+            }
+        }
+
+        fn keys(&self, node: u32) -> Vec<Arc<str>> {
+            let names: &[&str] = match node {
+                0 => &["title", "rows", "meta"],
+                2 => &["tags"],
+                10..100 => &["name", "n", "active", "address"],
+                _ => &["city"],
+            };
+            names.iter().map(|n| Arc::from(*n)).collect()
+        }
+
+        fn len(&self, _node: u32) -> usize {
+            self.0.len()
+        }
+
+        fn item(&self, _node: u32, index: usize) -> Option<HostValue> {
+            (index < self.0.len()).then(|| HostValue::Object(10 + index as u32))
+        }
+    }
+
+    fn data() -> Rows {
+        Rows(vec![("ada".into(), 3, true), ("bob".into(), 1, false), ("cy".into(), 2, true)])
+    }
+
+    fn converted(rows: &Rows) -> Value {
+        let items = rows
+            .0
+            .iter()
+            .enumerate()
+            .map(|(i, (name, n, active))| {
+                let address = Object::sealed([("city", Value::from(format!("city{i}")))]);
+                Value::Object(Object::sealed([
+                    ("name", Value::from(name.as_str())),
+                    ("n", Value::from(*n)),
+                    ("active", Value::from(*active)),
+                    ("address", Value::Object(address)),
+                ]))
+            })
+            .collect();
+        let meta = Object::sealed([("tags", Value::from(vec![Value::from("x"), Value::from("y")]))]);
+        Value::Object(Object::sealed([
+            ("title", Value::from("Report")),
+            ("rows", Value::Array(Array::sealed(items))),
+            ("meta", Value::Object(meta)),
+        ]))
+    }
+
+    const TEMPLATES: &[&str] = &[
+        "{{ title }}: {{ for r in rows }}{{ if r.active }}{{ r.name | string.upcase }}={{ r.n }}{{ end }}{{ end }}",
+        "{{ for r in rows }}{{ for.index }}{{ for.first }}{{ for.last }}{{ for.rindex }} {{ end }}",
+        "{{ for r in rows reversed }}{{ r.name }}{{ end }}|{{ for r in rows offset: 1 limit: 1 }}{{ r.name }}{{ end }}",
+        "{{ rows.size }} {{ rows | array.size }} {{ rows[1].name }} {{ rows[-1].address.city }}",
+        "{{ for r in rows }}{{ r.address.city }},{{ end }}",
+        "{{ rows[0] }}",
+        "{{ meta }} {{ meta.tags | array.join '-' }}",
+        "{{ rows | array.map 'name' | array.join ',' }}",
+        "{{ rows | array.sort 'n' | array.map 'name' | array.join ',' }}",
+        "{{ rows[0] | object.keys | array.join ',' }}",
+        "{{ for kv in rows[0] }}{{ kv.key }}{{ end }}",
+        "{{ rows[0] | object.to_json }}",
+        "{{ r = rows[0] }}{{ r.name }}{{ r.missing ?? 'none' }}",
+        "{{ for r in rows }}{{ x = r }}{{ end }}{{ x.name }}",
+        "{{ for r in rows }}{{ r.missing }}{{ end }}",
+        "{{ rows[0].name = 'eve' }}",
+        "{{ rows[0] = 1 }}",
+        "{{ this.title }} {{ title.size }}",
+        "{{ for r in rows }}{{ for t in meta.tags }}{{ r.name }}{{ t }}{{ end }}{{ end }}",
+        "{{ rows | array.first | object.size }}",
+        "{{ rows == rows }} {{ rows[0] == rows[0] }}",
+    ];
+
+    fn render(template: &Template, model: &Value) -> String {
+        match template.render_value(model) {
+            Ok(out) => out,
+            Err(e) => format!("ERR {e}"),
+        }
+    }
+
+    #[test]
+    fn host_data_renders_like_converted_data() {
+        let host = Value::Object(Object::host(Arc::new(data()), 0));
+        let plain = converted(&data());
+        for source in TEMPLATES {
+            let template = Template::parse(source).unwrap();
+            assert_eq!(render(&template, &host), render(&template, &plain), "{source}");
+        }
+        // the same with the host object under a converted root
+        let mixed = context! { title: "Report" };
+        if let Value::Object(o) = &mixed {
+            let rows = Object::host(Arc::new(data()), 0);
+            o.insert("rows", rows.get("rows").unwrap());
+            o.insert("meta", rows.get("meta").unwrap());
+        }
+        for source in TEMPLATES {
+            let template = Template::parse(source).unwrap();
+            assert_eq!(render(&template, &mixed), render(&template, &plain), "mixed: {source}");
+        }
+    }
+
+    #[test]
+    fn host_collections_are_sealed() {
+        let root = Object::host(Arc::new(data()), 0);
+        assert!(root.is_sealed() && root.is_readonly());
+        root.insert("late", 1);
+        assert!(root.get("late").is_none());
+        let rows = root.get("rows").unwrap();
+        let rows = rows.as_array().unwrap();
+        assert!(rows.is_sealed());
+        assert_eq!(rows.len(), 3);
+        assert!(rows.push(Value::from(1)).is_err());
+        assert_eq!(root.keys().iter().map(|k| k.to_string()).collect::<Vec<_>>(), ["title", "rows", "meta"]);
+    }
+}
