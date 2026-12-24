@@ -1,6 +1,6 @@
 # Implementation status
 
-Last updated: 2026-12-21. Covers **Phases 0–5** and **HTML mode**
+Last updated: 2026-12-24. Covers **Phases 0–5** and **HTML mode**
 (ADR 0019, including Addendum A1–A4; see
 [implementation-roadmap.md](implementation-roadmap.md)). The reference
 engine is Scriban **7.6.1**, commit `6e278bc7`.
@@ -17,7 +17,7 @@ answers recorded from Scriban itself.
 | Upstream fixtures, supported categories | **149 / 149** |
 | Upstream fixtures not run | 18 Liquid (Phase 7), 2 .NET AST-visualizer; reported by each test run and pinned, so a new skip fails |
 | Builtin documentation examples | **117 / 117** (random-output examples excluded) |
-| Differential cases, byte-identical (value, type, output or error message) | **20,722 / 20,916** (99.07%) |
+| Differential cases, byte-identical (value, type, output or error message) | **20,727 / 20,921** (99.07%) |
 | Differential cases that differ | 194, all intentional and documented (ADR 0007) |
 
 Detailed numbers: [compatibility-report.md](compatibility-report.md), which
@@ -127,6 +127,19 @@ checks on Linux, macOS and Windows with stable Rust and the MSRV. Until
 `.gitattributes`) and in `compat.yml` (the `tests/src/bin` tools were
 ignored by `.gitignore`); both fixes await a CI run.
 
+## Verification (2026-12-24, macOS arm64, Rust 1.100)
+
+After the fix for stack overflows when nested values and templates are
+dropped (ADR 0014, amendment):
+
+| Check | Result |
+|---|---|
+| `cargo fmt`, `clippy -D warnings`, `cargo test --workspace --all-features`, `cargo test -p scribra --no-default-features`, `cargo doc -D warnings` | pass (security suite: 51) |
+| `wasm32-unknown-unknown` checks with `-D warnings` | pass |
+| Security suite built for `x86_64-pc-windows-msvc`, run under Wine 10 | pass (50). Not a run on Windows: the `STATUS_STACK_OVERFLOW` seen in CI on Windows did not reproduce under Wine before the fix either |
+| Thread stack used to drop a template of 200 nested blocks, Windows debug build | 113.9 KiB before, 2.3 KiB after |
+| Render latency before and after (13 workloads) | no regression above 1.1% |
+
 ## Known limitations
 
 - **Not implemented:**
@@ -139,9 +152,12 @@ ignored by `.gitignore`); both fixes await a CI run.
 - **No oracle coverage yet:** `StrictVariables` mode and non-invariant
   cultures. Integration tests cover them, but no differential case does.
 - **Performance:** measured and optimized against Scribra's own baseline
-  ([docs/performance/](performance/optimization-results.md)). Nothing has
-  been compared with Scriban or with other engines yet, so no comparative
-  claim is made.
+  ([docs/performance/](performance/optimization-results.md)). One comparison
+  with Scriban 7.6.1 exists (48 workloads with byte-identical output, one
+  machine):
+  [`benchmarks/results/2026-12-21-phase6`](../benchmarks/results/2026-12-21-phase6/comparison.md).
+  Its concurrent section varies a lot between runs. No comparison with other
+  template engines has been made.
 - **Memory:** there is no hard cap on total process memory. Limits bound
   individual strings, collections, output and recursion
   ([security-model.md](security-model.md)).

@@ -16,7 +16,7 @@ Scriban 7.6.1.
 | 3 | Template rendering and public API: whitespace, output sinks, loaders, includes, `Engine`/`Template`/`Script`/`Expression`, serde bridge, `context!` | **Done** |
 | 4 | Language compatibility: the eight builtin namespaces, `wrap`/`import`/`with`/`readonly`/`tablerow`, AST analysis, compatibility and differential harnesses | **Done** |
 | 5 | Async rendering (async loaders and host functions), compiled-template caching, include caching (ADR 0026, ADR 0027) | **Done** |
-| 6 | Performance: reproducible benchmarks (criterion and the same workloads on Scriban), allocation reduction, a bytecode VM that reuses `scribra-runtime::ops` | Planned |
+| 6 | Performance: reproducible benchmarks (criterion and the same workloads on Scriban), allocation reduction, a bytecode VM that reuses `scribra-runtime::ops` | In progress (benchmarks and allocation work done; VM deferred by ADR 0022) |
 | 7 | Liquid frontend (the `500-liquid` fixtures, with `Language::Liquid` parsing into the same AST) | Planned |
 | 8 | Tooling: CLI beyond `check`/`gen-editor-data` (which shipped with HTML mode, ADR 0019), LSP (formatting may need a concrete syntax tree; ADR 0005), schema/type checking of models, proc-macros for host types | Planned |
 | 9 | WASM bindings (`wasm-bindgen` package) on top of the wasm-compatible core | Planned |
@@ -25,12 +25,12 @@ Scriban 7.6.1.
 
 ## Next steps (Phase 6 preparation)
 
-1. **Comparative benchmarks.** The criterion suites exist
-   (`crates/scribra/benches/render.rs`, `benchmarks/`; results in
-   [performance/](performance/optimization-results.md)). Still to do: a
-   matching .NET BenchmarkDotNet project in `tools/`, so the two engines run
-   the same templates on the same machine. Publish no comparison before it
-   exists.
+1. **Comparative benchmarks.** `tools/scriban-bench` runs the workloads of
+   `benchmarks/` on Scriban 7.6.1 and checks that the output is identical;
+   the first results are in
+   [`benchmarks/results/2026-12-21-phase6`](../benchmarks/results/2026-12-21-phase6/comparison.md).
+   Still to do: repeat the concurrent runs until they are stable, and
+   compare with other Rust engines.
 2. **Oracle coverage gaps.** Run the differential suite in `StrictVariables`
    mode, and with non-invariant cultures, by extending the oracle's request
    format.

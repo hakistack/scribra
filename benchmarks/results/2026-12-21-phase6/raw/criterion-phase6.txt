@@ -1,0 +1,10 @@
+   Compiling serde_json v1.0.157
+   Compiling scribra-syntax v0.1.0 (/Users/josedr/Developer/My Projects/scribra/crates/scribra-syntax)
+   Compiling dhat v0.3.3
+   Compiling tinytemplate v1.2.1
+   Compiling scribra-runtime v0.1.0 (/Users/josedr/Developer/My Projects/scribra/crates/scribra-runtime)
+   Compiling scribra-html v0.1.0 (/Users/josedr/Developer/My Projects/scribra/crates/scribra-html)
+   Compiling criterion v0.8.2
+   Compiling scribra-stdlib v0.1.0 (/Users/josedr/Developer/My Projects/scribra/crates/scribra-stdlib)
+   Compiling scribra v0.1.0 (/Users/josedr/Developer/My Projects/scribra/crates/scribra)
+   Compiling scribra-benchmarks v0.1.0 (/Users/josedr/Developer/My Projects/scribra/benchmarks)

@@ -44,19 +44,17 @@ Deferred by ADR 0022: dispatch is not where the time goes.
 
 ### 6. Comparisons with other engines
 
-The plan included a comparison crate (MiniJinja, Tera, Handlebars,
-Liquid) and a BenchmarkDotNet harness for Scriban. Neither was built in
-this work. One external comparison exists: ReportForge's
+Scriban is covered since 2026-12-21: `tools/scriban-bench` runs the shared
+workloads and checks identical output
+(`benchmarks/results/2026-12-21-phase6`). The planned comparison crate for
+other engines (MiniJinja, Tera, Handlebars, Liquid) was not built. One external comparison exists: ReportForge's
 `compare_with_minijinja` (same rows, equivalent templates, identical
 output checked by that benchmark), reported in `optimization-results.md`.
 It covers one report template on one machine and is not a general
 claim.
 
 Each engine needs equivalent templates with verified identical output.
-The Scriban harness needs NuGet packages (`BenchmarkDotNet`) that the
-repository does not vendor.
-
-Until they exist, no comparative performance claim is made
+Until they exist, no performance claim against those engines is made
 (`performance-strategy.md` rule 4.1).
 
 ### 7. Floating-point output

@@ -34,9 +34,11 @@ pub trait Visitor {
 
 /// Visits every statement of a block.
 pub fn walk_block<V: Visitor + ?Sized>(visitor: &mut V, block: &Block) {
-    for stmt in &block.stmts {
-        visitor.visit_stmt(stmt);
-    }
+    crate::stack::grow(|| {
+        for stmt in &block.stmts {
+            visitor.visit_stmt(stmt);
+        }
+    });
 }
 
 /// Visits the children of a statement.
@@ -132,6 +134,10 @@ pub fn walk_function<V: Visitor + ?Sized>(visitor: &mut V, decl: &FunctionDecl) 
 
 /// Visits the children of an expression.
 pub fn walk_expr<V: Visitor + ?Sized>(visitor: &mut V, expr: &Expr) {
+    crate::stack::grow(|| walk_expr_inner(visitor, expr));
+}
+
+fn walk_expr_inner<V: Visitor + ?Sized>(visitor: &mut V, expr: &Expr) {
     match &expr.kind {
         ExprKind::Literal(_) | ExprKind::Variable(_) | ExprKind::This | ExprKind::Error => {}
         ExprKind::Member(m) => visitor.visit_expr(&m.target),

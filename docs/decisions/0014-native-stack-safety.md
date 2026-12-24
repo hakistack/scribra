@@ -106,3 +106,33 @@ No divergence in normal templates. The near-stack-overflow message matches
 Scriban's. The point at which it triggers differs, because Scriban checks
 real stack space and Scribra counts frames. No differential case reaches
 either limit.
+
+## Amendment (2026-12-24): dropping nested data
+
+The decision covered parsing and evaluation, but dropping their results is
+also recursive, and compiler-generated drops do not go through `grow`:
+
+- a template of 200 nested blocks used 114 KiB of stack to drop in a
+  Windows debug build (79 KiB on macOS arm64), too much for a 128 KiB
+  thread;
+- a template can nest values as deep as its loop limit allows (`a = [a]`),
+  and dropping 60,000 levels overflowed a 2 MiB thread in a release build.
+
+Changes:
+
+- **Values:** `Storage` (arrays and objects) drops nested collections
+  iteratively, with an explicit list. Their depth has no fixed bound, so
+  growing the stack would only turn the overflow into unbounded memory use.
+  Collections of scalars allocate nothing.
+- **AST:** `Block` and `FunctionDecl` implement `Drop` through
+  `stack::grow_to_drop`, which switches segments when less than 1 MiB
+  remains. The parser bounds the depth of a tree (`HARD_DEPTH_LIMIT`), and
+  the larger margin covers the expressions between two blocks. On wasm the
+  drop is not guarded; the depth limits are the only bound there.
+- **Traversal:** `walk_block`, `walk_expr` and the expression printer go
+  through `grow`.
+
+Tests: `deeply_nested_values_are_dropped_iteratively`,
+`deeply_nested_host_values_are_dropped_iteratively` and
+`deeply_nested_templates_are_dropped_on_small_stacks` in
+`tests/tests/security.rs`.

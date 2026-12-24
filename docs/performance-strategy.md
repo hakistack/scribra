@@ -17,9 +17,9 @@ claims.
 
 The shared workloads are in the `benchmarks/` crate. Sections 2.1–2.4 below
 are the earlier measurements with `crates/scribra/benches/render.rs`, kept
-for history. No comparison with Scriban or with other engines has been
-measured, so no relative claim ("faster than ...") is made. The crate
-descriptions do not claim speed.
+for history. The comparison with Scriban 7.6.1 is in
+[`benchmarks/results/2026-12-21-phase6`](../benchmarks/results/2026-12-21-phase6/comparison.md)
+(one machine). The crate descriptions do not claim speed.
 
 ## 1. Current design
 

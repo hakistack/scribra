@@ -108,6 +108,17 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- Stack overflows (which abort the process) when deeply nested data is
+  dropped (ADR 0014, amendment):
+  - values nested by a template, such as `a = [a]` in a loop: from 900
+    levels, within the default limits, on a 128 KiB thread in debug
+    builds, and from tens of thousands of levels on a 2 MiB thread in
+    release builds with a higher `loop_limit`. Arrays and objects are now
+    dropped iteratively;
+  - templates with a few hundred nested blocks on small thread stacks.
+    `Block` and `FunctionDecl` now move to a new stack segment when needed,
+    as do the AST visitor and the expression printer.
+- Every published crate includes the license text.
 - `.gitignore` no longer ignores `tests/src/bin` and `benchmarks/src/bin`
   (`differential-golden`, `compat-report` and the benchmark tools were
   missing from the repository, which broke the `Compatibility` workflow).
@@ -165,6 +176,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- `scribra_syntax::ast::Block` and `FunctionDecl` implement `Drop`, so their
+  fields cannot be moved out; use `std::mem::take(&mut block.stmts)`.
 - Every loader now gets the engine's compiled-template cache, kept current
   by its `CachePolicy` (ADR 0026): `Content` (the default: reload, reuse the
   parse when the text is unchanged), `Fingerprint` or `Immutable`.

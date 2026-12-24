@@ -169,6 +169,9 @@ overflow the host thread's stack, whatever its size
   red zone: measured frames are at most about 3 KiB per level in release
   builds and 17 KiB in debug builds. The depth counters still run on every
   frame.
+- **Dropping:** nested arrays and objects are dropped iteratively, whatever
+  their depth, and nested template blocks move to a new segment when the
+  stack runs low (ADR 0014, amendment).
 - **wasm targets:** the stack cannot grow, so the parser and interpreter use
   an address-based budget measured from the entry point:
   `parser::STACK_BUDGET` (1 MiB) for parsing and `Context::stack_budget`
@@ -255,7 +258,7 @@ test-thread stack on purpose. Each property above maps to at least one test:
 | Property | Tests |
 |---|---|
 | Loop budget | `infinite_while_hits_the_loop_limit`, `nested_loops_share_the_cumulative_budget` |
-| Recursion and native depth | `unbounded_recursion_hits_the_recursion_limit`, `unlimited_recursion_is_still_bounded_by_the_native_depth_budget`, `renders_are_safe_on_small_thread_stacks` (128 KiB thread) |
+| Recursion and native depth | `unbounded_recursion_hits_the_recursion_limit`, `unlimited_recursion_is_still_bounded_by_the_native_depth_budget`, `renders_are_safe_on_small_thread_stacks` (128 KiB thread), `deeply_nested_values_are_dropped_iteratively`, `deeply_nested_templates_are_dropped_on_small_stacks` |
 | Parser nesting | `deeply_nested_parentheses_are_a_parse_error`, `deeply_nested_arrays_and_statements_are_bounded` |
 | String growth | `exponential_string_growth_is_bounded`, `string_multiplication_respects_limit_to_string` |
 | Ranges and integers | `huge_ranges_are_not_materialized`, `big_integer_ranges_are_lazy_with_every_limit_disabled`, `printing_a_huge_range_stops_on_the_timeout`, `for_loops_over_huge_ranges_visit_only_their_window`, `huge_integers_are_rejected` |

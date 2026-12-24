@@ -1512,7 +1512,7 @@ impl<'o> Context<'o> {
 
     /// Takes an empty `Object` from the per-render pool, or allocates one.
     pub(crate) fn take_vars_object(&mut self) -> Object {
-        self.vars_pool.pop().unwrap_or_else(Object::new)
+        self.vars_pool.pop().unwrap_or_default()
     }
 
     pub(crate) fn push_function_with_args(
@@ -1759,10 +1759,7 @@ impl<'o> Context<'o> {
             VariableScope::Local => self.locals.last().map(LocalCtx::ensure_object).ok_or_else(|| {
                 RuntimeError::new(
                     variable.span,
-                    format!(
-                        "Invalid usage of the local variable `{}` in the current context",
-                        variable.display_name()
-                    ),
+                    format!("Invalid usage of the local variable `{}` in the current context", variable.display_name()),
                 )
             }),
         }
@@ -1857,7 +1854,8 @@ impl<'o> Context<'o> {
     /// store lazily: no `Object` is allocated until the template reads it.
     pub(crate) fn set_loop_state(&mut self, name: &'static str, length: i64) {
         if let Some(store) = self.current_loop_store() {
-            *store.state.get_mut() = Some(LoopState { name, length, object: None, pending: None, shape: None, read: false });
+            *store.state.get_mut() =
+                Some(LoopState { name, length, object: None, pending: None, shape: None, read: false });
             self.scope_changed();
         }
     }

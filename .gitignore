@@ -4,9 +4,11 @@
 /fuzz/artifacts
 /fuzz/coverage
 
-# .NET oracle build output
+# .NET tool build output
 /tools/scriban-oracle/bin/
 /tools/scriban-oracle/obj/
+/tools/scriban-bench/bin/
+/tools/scriban-bench/obj/
 
 # Local tooling
 *.swp

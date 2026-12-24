@@ -12,3 +12,6 @@ email                            2         69555     1.74x    22.58 µs    32.63
 email                            4         85577     2.14x    26.38 µs    78.75 µs   387.96 µs
 email                            8         69822     1.75x    25.83 µs   166.58 µs     1.38 ms
 for_10k_output                   1           608     1.00x     1.50 ms     2.00 ms     3.94 ms
+for_10k_output                   2          1045     1.72x     1.62 ms     3.70 ms     6.41 ms
+for_10k_output                   4          1720     2.83x     1.85 ms     4.77 ms     9.77 ms
+for_10k_output                   8          2715     4.47x     2.18 ms     6.63 ms    10.21 ms

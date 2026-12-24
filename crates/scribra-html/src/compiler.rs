@@ -670,13 +670,14 @@ impl<'a> Compiler<'a> {
             return None;
         }
         let options = ParserOptions { mode: ScriptMode::ScriptOnly, ..self.parser };
-        let result = parse_range(self.source, options, value.inner);
+        let mut result = parse_range(self.source, options, value.inner);
         if result.has_errors() {
             self.extend_diagnostics(result.diagnostics);
             return None;
         }
-        let mut stmts =
-            result.page.body.stmts.into_iter().filter(|s| !matches!(s.kind, StmtKind::Nop | StmtKind::Escape(_)));
+        let mut stmts = std::mem::take(&mut result.page.body.stmts)
+            .into_iter()
+            .filter(|s| !matches!(s.kind, StmtKind::Nop | StmtKind::Escape(_)));
         match (stmts.next(), stmts.next()) {
             (Some(Stmt { kind: StmtKind::Expr(expr), .. }), None) if !matches!(expr.kind, ExprKind::Assign(_)) => {
                 Some(expr)
@@ -911,13 +912,13 @@ impl<'a> Compiler<'a> {
     /// (outside attributes) assignments.
     fn pieces(&mut self, span: Span, in_attribute: bool) -> Vec<Piece> {
         let options = ParserOptions { mode: ScriptMode::Template, ..self.parser };
-        let result = parse_range(self.source, options, span);
+        let mut result = parse_range(self.source, options, span);
         if result.has_errors() {
             self.extend_diagnostics(result.diagnostics);
             return Vec::new();
         }
         let mut pieces = Vec::new();
-        for stmt in result.page.body.stmts {
+        for stmt in std::mem::take(&mut result.page.body.stmts) {
             match stmt.kind {
                 StmtKind::Raw { text, .. } => pieces.push(Piece::Raw(text)),
                 StmtKind::Escape(_) | StmtKind::Nop => {}

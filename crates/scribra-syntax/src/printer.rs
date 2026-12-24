@@ -93,6 +93,10 @@ impl Printer {
     }
 
     fn expr(&mut self, expr: &Expr) {
+        crate::stack::grow(|| self.expr_inner(expr));
+    }
+
+    fn expr_inner(&mut self, expr: &Expr) {
         match &expr.kind {
             // Not Scriban syntax: printed as the equivalent filter for
             // debugging (ADR 0019).

@@ -97,6 +97,95 @@ fn small_stacks_survive_the_whole_native_depth_budget() {
     handle.join().expect("no stack overflow");
 }
 
+/// Runs `f` on a thread with a 128 KiB stack. An overflow aborts the process.
+fn on_small_stack(f: impl FnOnce() + Send + 'static) {
+    std::thread::Builder::new().stack_size(128 * 1024).spawn(f).expect("spawn").join().expect("no panic");
+}
+
+#[test]
+fn deeply_nested_values_are_dropped_iteratively() {
+    // Dropping `[[[...]]]` recursively took a few native frames per level
+    // and overflowed the stack: at 900 levels (within the default limits)
+    // on a small thread, and at tens of thousands on a 2 MiB one.
+    if !scribra::syntax::stack::CAN_GROW {
+        return;
+    }
+    on_small_stack(|| {
+        for (levels, limits) in [(900, Limits::default()), (100_000, Limits { loop_limit: 0, ..Limits::default() })] {
+            let engine = Engine::builder().limits(limits).build();
+            for nest in [
+                "a = [a]",
+                "a = {b: a}",
+                "a = [a, a]",
+                "a = [{b: a}, 1]",
+                "b = [1]; b.name = a; a = b",
+                "a = {b: a, c1: 1, c2: 2, c3: 3, c4: 4, c5: 5, c6: 6, c7: 7, c8: 8, c9: 9, c10: 10, c11: 11, c12: 12}",
+            ] {
+                let source = format!("{{{{ a = []; for i in 1..{levels}; {nest}; end; 'done' }}}}");
+                assert_eq!(render(&engine, &source).expect(nest), "done", "{nest}");
+            }
+        }
+    });
+}
+
+#[test]
+fn deeply_nested_host_values_are_dropped_iteratively() {
+    on_small_stack(|| {
+        for seal in [false, true] {
+            let mut value = Value::Null;
+            for i in 0..100_000 {
+                value = if i % 2 == 0 {
+                    Value::from(vec![value])
+                } else {
+                    Value::Object([("child", value)].into_iter().collect())
+                };
+            }
+            if seal {
+                value.seal();
+            }
+            let kept = value.clone();
+            drop(value);
+            drop(kept);
+        }
+    });
+}
+
+#[test]
+fn shared_values_survive_the_drop_of_their_containers() {
+    let shared = Value::from(vec![Value::from(vec![Value::from(1)])]);
+    let outer = Value::from(vec![shared.clone(), shared.clone()]);
+    drop(outer);
+    let engine = Engine::new();
+    let model = Value::Object([("s", shared)].into_iter().collect());
+    assert_eq!(engine.compile("{{ s }}").expect("compile").render(&model).expect("render"), "[[1]]");
+}
+
+#[test]
+fn deeply_nested_templates_are_dropped_on_small_stacks() {
+    // 240 levels: just under the default limit of 250.
+    if !scribra::syntax::stack::CAN_GROW {
+        return;
+    }
+    let nested = |open: &str, middle: &str, close: &str| open.repeat(240) + middle + &close.repeat(240);
+    let sources = [
+        nested("{{ if true }}", "x", "{{ end }}"),
+        nested("{{ for i in 1..1 }}", "x", "{{ end }}"),
+        format!("{{{{ if false }}}}{}{{{{ end }}}}", "{{ else if false }}x".repeat(200)),
+        format!("{{{{ {} }}}}", nested("func f; ", "1", "; end")),
+        format!("{{{{ x = {} }}}}", nested("(", "1", ")")),
+        format!("{{{{ x = {} }}}}", "{a:".repeat(110) + "1" + &"}".repeat(110)),
+        format!("{{{{ f(x) = {}; f 1 }}}}", nested("(", "x", ")")),
+    ];
+    on_small_stack(move || {
+        let engine = Engine::new();
+        for source in sources {
+            let template = engine.compile(&source).unwrap_or_else(|e| panic!("{e}: {source}"));
+            let _ = template.render(&Value::Null);
+            drop(template);
+        }
+    });
+}
+
 #[test]
 fn deeply_nested_parentheses_are_a_parse_error() {
     let source = format!("{{{{ {}1{} }}}}", "(".repeat(10_000), ")".repeat(10_000));

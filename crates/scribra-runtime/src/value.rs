@@ -405,7 +405,7 @@ fn write<T>(lock: &RwLock<T>) -> RwLockWriteGuard<'_, T> {
 /// there). After sealing, the locked copy is an empty, read-only
 /// placeholder: changes that respect read-only flags fail, and the few
 /// host-setup changes that ignore them do nothing.
-pub(crate) struct Storage<T> {
+pub(crate) struct Storage<T: Nested> {
     /// Boxed so that the many collections never sealed do not reserve
     /// room for a second copy of their data.
     sealed: OnceLock<Box<T>>,
@@ -417,7 +417,7 @@ pub(crate) struct Storage<T> {
     stamp: AtomicU64,
 }
 
-impl<T: Default> Default for Storage<T> {
+impl<T: Nested + Default> Default for Storage<T> {
     fn default() -> Self {
         Self::new(T::default())
     }
@@ -441,7 +441,7 @@ impl<T> std::ops::Deref for DataRef<'_, T> {
     }
 }
 
-impl<T> Storage<T> {
+impl<T: Nested> Storage<T> {
     fn new(data: T) -> Self {
         Self { sealed: OnceLock::new(), live: RwLock::new(data), stamp: AtomicU64::new(0) }
     }
@@ -486,7 +486,7 @@ impl<T> Storage<T> {
     }
 }
 
-impl<T: Default> Storage<T> {
+impl<T: Nested + Default> Storage<T> {
     /// Moves the data to the sealed copy, after `mark` (which also runs on
     /// the placeholder left behind). `false` when it was already sealed.
     fn seal(&self, mark: impl Fn(&mut T)) -> bool {
@@ -503,6 +503,58 @@ impl<T: Default> Storage<T> {
         // the write lock is held: nobody else can be sealing
         let _ = self.sealed.set(Box::new(data));
         true
+    }
+}
+
+/// The data of a collection, which can give up the collections it holds.
+pub(crate) trait Nested {
+    /// Moves every array and object held directly into `pending`, leaving
+    /// `null` in their place.
+    fn take_nested(&mut self, pending: &mut Vec<Value>);
+}
+
+/// Moves `value` into `pending` if it is a collection.
+#[inline]
+fn take_collection(value: &mut Value, pending: &mut Vec<Value>) {
+    if value.is_collection() {
+        pending.push(std::mem::take(value));
+    }
+}
+
+impl<T: Nested> Storage<T> {
+    fn take_nested(&mut self, pending: &mut Vec<Value>) {
+        if let Some(data) = self.sealed.get_mut() {
+            data.take_nested(pending);
+        }
+        self.live.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner).take_nested(pending);
+    }
+}
+
+impl<T: Nested> Drop for Storage<T> {
+    /// Drops nested collections iteratively. A template can nest them as
+    /// deep as its loop limit allows (`a = [a]` in a loop), and one native
+    /// frame per level would overflow the stack, which aborts the process
+    /// (ADR 0014). Collections of scalars allocate nothing here.
+    fn drop(&mut self) {
+        let mut pending = Vec::new();
+        self.take_nested(&mut pending);
+        while let Some(value) = pending.pop() {
+            // Only the last owner gets the storage; it is dropped here,
+            // already without nested collections.
+            match value {
+                Value::Array(a) => {
+                    if let Some(mut storage) = Arc::into_inner(a.0) {
+                        storage.take_nested(&mut pending);
+                    }
+                }
+                Value::Object(o) => {
+                    if let Some(mut storage) = Arc::into_inner(o.0) {
+                        storage.take_nested(&mut pending);
+                    }
+                }
+                _ => {}
+            }
+        }
     }
 }
 
@@ -534,6 +586,25 @@ impl ArrayData {
         match &self.host {
             Some(host) => host.converted(),
             None => &self.items,
+        }
+    }
+}
+
+impl Nested for ArrayData {
+    #[inline]
+    fn take_nested(&mut self, pending: &mut Vec<Value>) {
+        for value in &mut self.items {
+            take_collection(value, pending);
+        }
+        if let Some(members) = &mut self.members {
+            for value in members.values_mut() {
+                take_collection(value, pending);
+            }
+        }
+        if let Some(items) = self.host.as_mut().and_then(|host| host.converted.get_mut()) {
+            for value in items {
+                take_collection(value, pending);
+            }
         }
     }
 }
@@ -1360,6 +1431,36 @@ pub(crate) struct ObjectData {
     /// Bumped when a member is added or removed (not when a value is
     /// replaced), like a .NET `Dictionary` version.
     version: u64,
+}
+
+impl Nested for Members {
+    #[inline]
+    fn take_nested(&mut self, pending: &mut Vec<Value>) {
+        match self {
+            Members::Small(members) => {
+                for (_, slot) in members {
+                    take_collection(&mut slot.value, pending);
+                }
+            }
+            Members::Large(members) => {
+                for slot in members.map.values_mut() {
+                    take_collection(&mut slot.value, pending);
+                }
+            }
+            Members::Host(host) => {
+                if let Some(members) = host.converted.get_mut() {
+                    members.take_nested(pending);
+                }
+            }
+        }
+    }
+}
+
+impl Nested for ObjectData {
+    #[inline]
+    fn take_nested(&mut self, pending: &mut Vec<Value>) {
+        self.map.take_nested(pending);
+    }
 }
 
 /// A shared, insertion-ordered map from names to values (the reference

@@ -273,7 +273,7 @@ behavioral reference, and every number below comes from an automated run.
 |---|---:|
 | Upstream test fixtures (supported categories) | **149 / 149** |
 | Builtin documentation examples | **117 / 117** |
-| Differential cases with byte-identical output | **20,722 / 20,916** (99.07%) |
+| Differential cases with byte-identical output | **20,727 / 20,921** (99.07%) |
 
 The remaining differential cases are
 [documented divergences](docs/compatibility-matrix.md). The Liquid fixtures

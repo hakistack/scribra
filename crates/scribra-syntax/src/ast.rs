@@ -33,6 +33,15 @@ pub struct Block {
     pub span: Span,
 }
 
+impl Drop for Block {
+    /// Nested blocks must not overflow a small thread stack (ADR 0014).
+    fn drop(&mut self) {
+        if !self.stmts.is_empty() {
+            crate::stack::grow_to_drop(|| self.stmts.clear());
+        }
+    }
+}
+
 /// A statement.
 #[derive(Clone, Debug)]
 pub struct Stmt {
@@ -273,6 +282,16 @@ pub struct FunctionDecl {
     pub source: SourceFile,
     /// Source span.
     pub span: Span,
+}
+
+impl Drop for FunctionDecl {
+    /// An expression body is not a [`Block`], which guards its own drop,
+    /// and a function value can outlive the page that declares it.
+    fn drop(&mut self) {
+        if matches!(self.body, FunctionBody::Expr(_)) {
+            crate::stack::grow_to_drop(|| self.body = FunctionBody::Block(Block::default()));
+        }
+    }
 }
 
 impl FunctionDecl {
