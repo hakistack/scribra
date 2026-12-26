@@ -80,9 +80,9 @@ Every token, attribute name and attribute value keeps its byte span.
 Character references are left as written, so the output reproduces the
 source byte for byte wherever no directive applies.
 
-In text, the tokenizer skips `{{ ... }}` and `{%{ ... }%}` as a unit. It
-honors string literals, so a `<` inside an expression (`{{ a < b }}`) does
-not start a tag.
+In text, the tokenizer skips `{{ ... }}` and `{%{ ... }%}` (with any number
+of `%`) as a unit. It honors string literals, so a `<` inside an expression
+(`{{ a < b }}`) does not start a tag.
 
 Tree building is deliberately light. The tree is used only to know the
 extent of elements. No HTML5 tree construction is done: there are no
@@ -221,6 +221,24 @@ look at what follows, because a directive can remove the next element from
 the output (`<<b sb-if="a">...</b>{{ x }}`). The author writes `&lt;`. For
 the same reason, a `{%{ }%}` block must not leave a tag, a comment or a
 raw-text element open (`SBR1101`).
+
+**Markup that browsers read differently.** The tokenizer does not track
+namespaces or scripting, so some markup could leave a `<script>` or `<style>`
+open around a value without the compiler noticing. It is refused
+(`SBR1101`), with or without a value nearby:
+- a CDATA section that contains `>`: outside `svg`/`math` it is a comment
+  that ends there;
+- tags inside `<title>`, `<textarea>`, `<style>`, `<script>` and the other
+  raw-text elements within `svg`/`math`, where they are parsed as markup.
+  CDATA is allowed in `<style>` and `<script>`;
+- `<style/>`, `<script/>` and the like within `svg`/`math`: `/>` has no effect
+  inside `<foreignObject>`;
+- comments that end before their `-->` (`<!-->`, `<!--->`, `--!>`), `</` without
+  a tag name, and declarations without `>`;
+- `<!--` followed by `<script` in a script, which hides its `</script>`;
+- quotes in an end tag;
+- markup left open at the first `</noscript>` of a `<noscript>`, which is raw
+  text when scripting is on.
 
 **Event handlers.** An attribute is an event handler when its name is
 `on` followed by a known event name: the event handler attributes of the

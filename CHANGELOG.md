@@ -117,6 +117,14 @@ First release on crates.io.
   the value was escaped. A literal `<` or `</` that could join a value is now
   a compile error (`SBR1103`; write `&lt;`), and so is a `{%{ }%}` block that
   leaves markup open (`SBR1101`).
+- HTML mode accepted malformed markup that browsers read differently, which
+  could leave a `<script>` or `<style>` open around a value: tags in
+  `<title>` or `<style>` within `<svg>`, `<style/>` within `<foreignObject>`,
+  CDATA sections with a `>`, comments such as `<!-->`, `<!--<script>` in a
+  script, and markup that crosses `</noscript>`. They are now compile errors
+  (`SBR1101`).
+- HTML mode did not recognize escape blocks with more than one `%`
+  (`{%%{ ... }%%}`).
 - Stack overflows (which abort the process) when deeply nested data is
   dropped (ADR 0014, amendment):
   - values nested by a template, such as `a = [a]` in a loop: from 900

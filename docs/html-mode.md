@@ -149,6 +149,10 @@ Notes:
 - The URL check runs only when a value has a dynamic part. It decodes the
   template's character references, as a browser would, before it reads
   the scheme.
+- Markup that browsers read differently from how it looks is a compile error
+  (`SBR1101`), because it could leave a `<script>` open around a value. The
+  usual cases are a tag inside `<title>` or `<style>` within an `<svg>`, a
+  self-closed `<style/>` within an `<svg>`, and a CDATA section with a `>`.
 - The model cannot turn escaping off: escaping is part of the compiled
   template, not a function call that a model key could shadow.
 

@@ -20,7 +20,7 @@ use scribra_syntax::{
 };
 
 use crate::prefix::{Prefix, computed_attribute_name};
-use crate::tokenizer::{Attribute, is_raw_text, tokenize};
+use crate::tokenizer::{Attribute, escape_level, is_raw_text, tokenize};
 use crate::tree::{self, Element, Node, is_void};
 use crate::unsafe_attrs::unsafe_reason;
 use crate::{HtmlNode, HtmlOptions, HtmlResult, MAX_ELEMENT_DEPTH};
@@ -892,7 +892,7 @@ impl<'a> Compiler<'a> {
 
     fn has_code(&self, span: Span) -> bool {
         let text = self.slice(span);
-        text.contains("{{") || text.contains("{%{")
+        text.contains("{{") || text.match_indices("{%").any(|(i, _)| escape_level(&text.as_bytes()[i..]).is_some())
     }
 
     /// Emits text, compiling its `{{ }}` blocks. `raw` writes values

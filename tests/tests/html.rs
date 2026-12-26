@@ -134,6 +134,7 @@ fn assignments_and_whitespace_markers_in_text() {
     let source = "<p>{{ n = 2 }}{{ n * 3 }}   {{- 'x' -}}   !</p>";
     assert_eq!(render_html(source, &Value::Null), "<p>6x!</p>");
     assert_eq!(render_html("<p>{%{ {{ not code }} }%}</p>", &Value::Null), "<p> {{ not code }} </p>");
+    assert_eq!(render_html("<p>{%%{<b>}%}</b>}%%}</p>", &Value::Null), "<p><b>}%}</b></p>");
 }
 
 // ----- escaping --------------------------------------------------------------
@@ -309,6 +310,62 @@ fn values_cannot_complete_a_tag() {
     ];
     for (source, expected) in allowed {
         assert_eq!(render_html(source, &model), expected, "{source}");
+    }
+}
+
+/// Markup that a browser reads differently from its apparent structure can
+/// leave a `<script>` or `<style>` open around a value.
+#[test]
+fn markup_that_browsers_read_differently_is_refused() {
+    let engine = Engine::new();
+    let refused = [
+        // outside SVG and MathML, CDATA is a comment that ends at the first `>`
+        "<![CDATA[a><style>]]>{{ x }}",
+        "<svg><foreignObject><p><![CDATA[a><style>]]>{{ x }}</p></foreignObject></svg>",
+        // inside them, `<title>`, `<script>`, ... hold markup
+        "<svg><title><style>{{ x }}</title></svg>",
+        "<svg><textarea><script>{{ x }}</textarea></svg>",
+        "<svg><script><!</script>{{ x }}",
+        "<math></svg><title><style>{{ x }}</title></math>",
+        "{%{<svg>}%}<title><style>{{ x }}</title>",
+        // `/>` does not close an HTML element inside `<foreignObject>`
+        "<svg><foreignObject><style/>{{ x }}</foreignObject></svg>",
+        "{%{<style/>}%}{{ x }}",
+        "{%{<style/></b>}%}{{ x }}",
+        // escape blocks with more than one `%`
+        "{%%{ }%} <script>}%%}{{ x }}",
+        // comments that end early
+        "<!--><script>-->{{ x }}",
+        "<!---><script>-->{{ x }}",
+        "<!-- a --!><script>-->{{ x }}",
+        "<svg></ </svg><title><style>{{ x }}</title>",
+        "{%{<!}%}{{ x }}",
+        // `<!--<script>` hides the first `</script>`
+        "<script><!--<script></script>{{ x }}",
+        r#"</b a="><title>"><script>{{ x }}</title>"#,
+        // with scripting on, `<noscript>` ends at the first `</noscript>`
+        "<noscript><title></noscript><script>{{ x }}</title>",
+        r#"<noscript><i title="</noscript><script>{{ x }}">a</i>"#,
+        "<noscript><!--</noscript><script>-->{{ x }}",
+        "{%{<noscript><title></noscript><script></title>}%}{{ x }}",
+    ];
+    for source in refused {
+        let (code, ..) = compile_error(&engine, source);
+        assert_eq!(code, codes::HTML_MARKUP.0, "{source}");
+    }
+
+    let allowed = [
+        "<svg><title>V</title><style><![CDATA[a > b {}]]></style><script>if (a < b) {}</script></svg>",
+        "<svg><path/></svg><title>a <b>V</b></title><textarea><style>V</textarea>",
+        "<svg><path/></svg><script>e.innerHTML = '<style></style>'</script>V",
+        "<svg><![CDATA[a & b]]>V</svg>",
+        "<!--[if !IE]><!-->V<!--<![endif]--><!-- <script> --><!---->V",
+        "<script><!-- a --></script>V",
+        "<noscript><img src=\"a.png\">V</noscript><noscript>V</noscript>",
+        "<!DOCTYPE html><?xml version=\"1.0\"?>V</b >",
+    ];
+    for expected in allowed {
+        assert_eq!(render_html(&expected.replace('V', "{{ x }}"), &context! { x: "V" }), expected);
     }
 }
 

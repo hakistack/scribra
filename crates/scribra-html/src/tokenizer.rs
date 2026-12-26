@@ -8,6 +8,10 @@
 //!
 //! In text, `{{ ... }}` and `{%{ ... }%}` are skipped as a unit, so a `<`
 //! inside an expression (`{{ a < b }}`) does not start a tag.
+//!
+//! Markup whose extent depends on browser state that the tokenizer does not
+//! track (namespaces, scripting) or that ends earlier than it seems is an
+//! error: a value after it could land in a `<script>`.
 
 use scribra_syntax::Span;
 
@@ -92,32 +96,35 @@ fn span(start: usize, end: usize) -> Span {
     Span::new(start as u32, end as u32)
 }
 
+/// The number of `%` in the escape block marker (`{%{`, `{%%{`, ...) that
+/// `bytes` starts with. The closing marker has the same number.
+pub(crate) fn escape_level(bytes: &[u8]) -> Option<usize> {
+    let level = bytes.strip_prefix(b"{")?.iter().take_while(|&&b| b == b'%').count();
+    (level > 0 && bytes.get(level + 1) == Some(&b'{')).then_some(level)
+}
+
 /// Tokenizes `text`. Errors are collected; tokenizing continues after them
 /// where it can.
 pub(crate) fn tokenize(text: &str) -> (Vec<Token>, Vec<TokenError>) {
-    run(text, false)
-}
-
-fn run(text: &str, literal: bool) -> (Vec<Token>, Vec<TokenError>) {
-    let mut t = Tokenizer {
-        text,
-        bytes: text.as_bytes(),
-        literal,
-        pos: 0,
-        tokens: Vec::new(),
-        errors: Vec::new(),
-        text_start: 0,
-    };
+    let mut t = Tokenizer::new(text, false);
     t.run();
     (t.tokens, t.errors)
 }
 
-/// Whether the content of an escape block ends inside a tag, a comment or a
-/// raw-text element, so that the text after the block would land there.
-fn leaves_markup_open(content: &str) -> bool {
-    let (tokens, errors) = run(content, true);
-    let last_tag = tokens.iter().rev().find(|t| matches!(t, Token::StartTag(_) | Token::EndTag(_)));
-    !errors.is_empty() || matches!(last_tag, Some(Token::StartTag(t)) if !t.self_closing && is_raw_text(&t.name))
+/// Whether `content` as a whole fits in a raw-text element that a browser
+/// may parse as markup (inside `<svg>` or `<math>`): no `<` that starts
+/// anything, except CDATA sections when `cdata`.
+fn is_text_in_foreign(content: &str, cdata: bool) -> bool {
+    let mut rest = content;
+    while let Some(i) = rest.find('<') {
+        rest = &rest[i + 1..];
+        if cdata && let Some((_, after)) = rest.strip_prefix("![CDATA[").and_then(|r| r.split_once("]]>")) {
+            rest = after;
+        } else if rest.starts_with(|c: char| c.is_ascii_alphabetic() || matches!(c, '/' | '!' | '?')) {
+            return false;
+        }
+    }
+    true
 }
 
 struct Tokenizer<'a> {
@@ -129,9 +136,40 @@ struct Tokenizer<'a> {
     tokens: Vec<Token>,
     errors: Vec<TokenError>,
     text_start: usize,
+    /// Open `svg` (`true`) and `math` (`false`) elements.
+    foreign: Vec<bool>,
+    /// `<noscript>` content is checked up to here.
+    noscript_end: usize,
 }
 
-impl Tokenizer<'_> {
+impl<'a> Tokenizer<'a> {
+    fn new(text: &'a str, literal: bool) -> Self {
+        Tokenizer {
+            text,
+            bytes: text.as_bytes(),
+            literal,
+            pos: 0,
+            tokens: Vec::new(),
+            errors: Vec::new(),
+            text_start: 0,
+            foreign: Vec::new(),
+            noscript_end: 0,
+        }
+    }
+
+    /// Tokenizes `start..end` as literal text. Returns whether it ends
+    /// inside a tag, a comment or a raw-text element, so that the text after
+    /// it would land there, and the `foreign` elements open at its end.
+    fn check_literal(&self, start: usize, end: usize, noscript_end: usize) -> (bool, Vec<bool>) {
+        let mut t = Tokenizer::new(&self.text[start..end], true);
+        t.foreign.clone_from(&self.foreign);
+        t.noscript_end = noscript_end;
+        t.run();
+        let last_tag = t.tokens.iter().rev().find(|t| matches!(t, Token::StartTag(_) | Token::EndTag(_)));
+        let open = !t.errors.is_empty() || matches!(last_tag, Some(Token::StartTag(t)) if is_raw_text(&t.name));
+        (open, t.foreign)
+    }
+
     fn error(&mut self, start: usize, end: usize, message: impl Into<String>) {
         self.errors.push(TokenError { span: span(start, end), message: message.into() });
     }
@@ -162,13 +200,18 @@ impl Tokenizer<'_> {
                 self.skip_code_block();
                 continue;
             }
-            if b == b'{' && !self.literal && self.starts_with(self.pos, "{%{") {
+            if !self.literal
+                && let Some(level) = escape_level(&self.bytes[self.pos..])
+            {
                 let start = self.pos;
-                let end = self.find(start + 3, "}%}");
-                self.pos = end.map_or(len, |i| i + 3);
-                if leaves_markup_open(&self.text[start + 3..end.unwrap_or(len)]) {
+                let content = start + level + 2;
+                let end = self.find(content, &format!("}}{}}}", "%".repeat(level)));
+                self.pos = end.map_or(len, |i| i + level + 2);
+                let (open, foreign) = self.check_literal(content, end.unwrap_or(len), 0);
+                if open {
                     self.error(start, self.pos, "Close the markup opened inside `{%{ }%}` before the block ends");
                 }
+                self.foreign = foreign;
                 continue;
             }
             if b != b'<' {
@@ -186,18 +229,38 @@ impl Tokenizer<'_> {
                         len
                     }
                 };
+                let content = &self.text[start + 4..end];
+                if content.starts_with('>') || content.starts_with("->") || content.contains("--!>") {
+                    self.error(
+                        start,
+                        end,
+                        "Browsers end this comment before its `-->`: remove the `>` or `--!>` in it",
+                    );
+                }
                 self.tokens.push(Token::Comment(span(start, end)));
                 self.pos = end;
                 self.text_start = end;
             } else if self.starts_with(start, "<![CDATA[") {
                 self.flush_text(start);
                 let end = self.find(start + 9, "]]>").map_or(len, |i| i + 3);
+                if !self.text[start..end].ends_with("]]>") {
+                    self.error(start, end, "Unterminated CDATA section: missing `]]>`");
+                } else if self.text[start..end - 1].contains('>') {
+                    self.error(
+                        start,
+                        end,
+                        "Outside `<svg>` and `<math>`, browsers end a CDATA section at its first `>`: write text with `&gt;` instead",
+                    );
+                }
                 self.tokens.push(Token::Markup(span(start, end)));
                 self.pos = end;
                 self.text_start = end;
             } else if next == b'!' || next == b'?' {
                 self.flush_text(start);
                 let end = self.find(start + 2, ">").map_or(len, |i| i + 1);
+                if self.bytes[end - 1] != b'>' {
+                    self.error(start, end, "Unterminated declaration: missing `>`");
+                }
                 self.tokens.push(Token::Markup(span(start, end)));
                 self.pos = end;
                 self.text_start = end;
@@ -207,6 +270,9 @@ impl Tokenizer<'_> {
             } else if next.is_ascii_alphabetic() {
                 self.flush_text(start);
                 self.start_tag(start);
+            } else if next == b'/' && !matches!(self.bytes.get(start + 2), None | Some(b'{')) {
+                self.error(start, start + 2, "`</` without a tag name starts a comment in browsers; write `&lt;/`");
+                self.pos += 2;
             } else {
                 // A lone `<` is text. The compiler refuses it where a value
                 // could complete it into a tag.
@@ -274,6 +340,14 @@ impl Tokenizer<'_> {
                 self.bytes.len()
             }
         };
+        if self.text[name_end..end].contains(['"', '\'']) {
+            self.error(start, end, format!("The end tag `</{name}>` cannot have attributes"));
+        }
+        if matches!(name.as_str(), "svg" | "math")
+            && let Some(i) = self.foreign.iter().rposition(|&svg| svg == (name == "svg"))
+        {
+            self.foreign.truncate(i);
+        }
         self.tokens.push(Token::EndTag(EndTag { name, span: span(start, end) }));
         self.pos = end;
         self.text_start = end;
@@ -352,8 +426,38 @@ impl Tokenizer<'_> {
         self.tokens.push(Token::StartTag(tag));
         self.pos = end;
         self.text_start = end;
-        if !self_closing && is_raw_text(&name) {
-            self.raw_text(&name);
+        if is_raw_text(&name) {
+            if !self_closing {
+                self.raw_text(&name);
+            } else if self.literal || !self.foreign.is_empty() {
+                // The tree reports the other self-closing elements.
+                self.error(start, end, format!("Write `<{name}></{name}>`: `/>` does not always close `<{name}>`"));
+            }
+        } else if !self_closing && matches!(name.as_str(), "svg" | "math") {
+            if self.foreign.len() < crate::MAX_ELEMENT_DEPTH {
+                self.foreign.push(name == "svg");
+            } else {
+                self.error(start, end, format!("`<{name}>` is nested more than {} levels deep", self.foreign.len()));
+            }
+        } else if name == "noscript" && end >= self.noscript_end {
+            self.noscript(start);
+        }
+    }
+
+    /// With scripting on, browsers read `<noscript>` as raw text up to the
+    /// first `</noscript>`, wherever it is.
+    fn noscript(&mut self, start: usize) {
+        let mut i = self.pos;
+        self.noscript_end = loop {
+            match self.find(i, "</") {
+                Some(found) if self.starts_with_ci(found + 2, "noscript") => break found,
+                Some(found) => i = found + 2,
+                None => break self.bytes.len(),
+            }
+        };
+        // the content is raw text: a `<noscript>` in it needs no check
+        if self.check_literal(self.pos, self.noscript_end, usize::MAX).0 {
+            self.error(start, self.pos, "Close the markup opened inside `<noscript>` before its first `</noscript>`");
         }
     }
 
@@ -382,6 +486,18 @@ impl Tokenizer<'_> {
             i = found + 2;
         };
         let end = end.unwrap_or(len);
+        let content = &self.text[start..end];
+        if !self.foreign.is_empty() && !is_text_in_foreign(content, matches!(name, "script" | "style")) {
+            let message =
+                format!("Inside `<svg>` and `<math>`, browsers read tags in `<{name}>`: write `&lt;` for `<`");
+            self.error(start, end, message);
+        }
+        if name == "script"
+            && let Some((_, after)) = content.split_once("<!--")
+            && after.to_ascii_lowercase().contains("<script")
+        {
+            self.error(start, end, "`<!--` before `<script` in a script hides its `</script>` from browsers");
+        }
         if end > start {
             self.tokens.push(Token::RawText(span(start, end)));
         }
