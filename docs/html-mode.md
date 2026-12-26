@@ -170,7 +170,7 @@ span, line and column of the element in the template.
 directive, in both forms:
 
 ```sh
-cargo install --path crates/scribra-cli   # installs `scribra`
+cargo install scribra-cli   # installs `scribra`
 scribra gen-editor-data --out .editor
 ```
 

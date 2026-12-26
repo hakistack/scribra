@@ -1,16 +1,16 @@
 <div align="center">
 
-<img src="assets/scribra-logo.png" alt="Scribra logo" width="120" height="120">
+<img src="https://raw.githubusercontent.com/hakistack/scribra/main/assets/scribra-logo.png" alt="Scribra logo" width="120" height="120">
 
 # Scribra
 
 **A native Rust template & scripting engine,<br>verified against [Scriban](https://github.com/scriban/scriban).**
 
 [![CI](https://github.com/hakistack/scribra/actions/workflows/ci.yml/badge.svg)](https://github.com/hakistack/scribra/actions/workflows/ci.yml)
-[![License: BSD-2-Clause](https://img.shields.io/badge/license-BSD--2--Clause-blue.svg)](LICENSE)
-[![MSRV 1.88](https://img.shields.io/badge/MSRV-1.88-orange.svg)](Cargo.toml)
-[![Scriban 7.6.1](https://img.shields.io/badge/Scriban-7.6.1-purple.svg)](docs/compatibility-report.md)
-[![unsafe forbidden](https://img.shields.io/badge/unsafe-forbidden-success.svg)](docs/security-model.md)
+[![License: BSD-2-Clause](https://img.shields.io/badge/license-BSD--2--Clause-blue.svg)](https://github.com/hakistack/scribra/blob/main/LICENSE)
+[![MSRV 1.88](https://img.shields.io/badge/MSRV-1.88-orange.svg)](https://github.com/hakistack/scribra/blob/main/Cargo.toml)
+[![Scriban 7.6.1](https://img.shields.io/badge/Scriban-7.6.1-purple.svg)](https://github.com/hakistack/scribra/blob/main/docs/compatibility-report.md)
+[![unsafe forbidden](https://img.shields.io/badge/unsafe-forbidden-success.svg)](https://github.com/hakistack/scribra/blob/main/docs/security-model.md)
 
 [Quick start](#quick-start) ·
 [HTML mode](#html-mode) ·
@@ -114,6 +114,12 @@ fn main() -> scribra::Result<()> {
 }
 ```
 
+The default limits are Scriban's. A loop fails after 1,000 iterations,
+counting nested loops together, and output longer than 1,048,576 UTF-16
+units is cut and ends with `...`, without an error. Raise `loop_limit` and
+`output_limit` for larger documents, and set `output_limit_throws` to get an
+error instead of a cut.
+
 ### Evaluate expressions as business rules
 
 ```rust
@@ -127,7 +133,7 @@ fn main() -> scribra::Result<()> {
 }
 ```
 
-There are more examples in [`crates/scribra/examples`](crates/scribra/examples):
+There are more examples in [`crates/scribra/examples`](https://github.com/hakistack/scribra/tree/main/crates/scribra/examples):
 `basic`, `serde`, `engine`, `expression`, `script`, `host_function` and
 `async`. To run one:
 
@@ -142,7 +148,7 @@ cargo run -p scribra --example basic
 | `serde` | ✅ | Render any `Serialize` model, and `evaluate_as::<T>()` |
 | `stdlib` | ✅ | The builtin functions |
 | `fs` | | `FileSystemLoader` for `include`, limited to explicit roots |
-| `html` | | [HTML mode](docs/html-mode.md): `Template::parse_html`, `Engine::compile_html` |
+| `html` | | [HTML mode](https://github.com/hakistack/scribra/blob/main/docs/html-mode.md): `Template::parse_html`, `Engine::compile_html` |
 | `async` | | Asynchronous rendering: async host functions and loaders, `render_async`, with any executor |
 
 ### Render asynchronously
@@ -168,9 +174,9 @@ let html = template.render_async(&context! { id: 7 }).await?;
 
 Templates rendered by name (`Engine::get_template`) and included templates
 share one cache of compiled templates, kept current for every loader
-([ADR 0026](docs/decisions/0026-loader-cache-policies-and-get-template.md)).
+([ADR 0026](https://github.com/hakistack/scribra/blob/main/docs/decisions/0026-loader-cache-policies-and-get-template.md)).
 The design of asynchronous rendering is in
-[ADR 0027](docs/decisions/0027-async-rendering-by-replay.md).
+[ADR 0027](https://github.com/hakistack/scribra/blob/main/docs/decisions/0027-async-rendering-by-replay.md).
 
 ## HTML mode
 
@@ -216,7 +222,7 @@ injection:
 The directives are `sb-for`, `sb-if`, `sb-else-if`, `sb-else`, `sb-with`,
 `sb-text`, `sb-html`, `sb-raw` and `sb-attr:NAME`. Each one can also be
 written `data-sb-*`, which is valid HTML for every validator. The full
-guide is in [docs/html-mode.md](docs/html-mode.md).
+guide is in [docs/html-mode.md](https://github.com/hakistack/scribra/blob/main/docs/html-mode.md).
 
 ### Check templates in CI
 
@@ -228,7 +234,7 @@ templates/shop.html:4:18: error[SBR1103]: The attribute `onclick` is an event ha
 
 - `--format json` prints one versioned JSON document.
 - The exit status is non-zero when there are errors.
-- Install the command with `cargo install --path crates/scribra-cli`.
+- Install the command with `cargo install scribra-cli`.
 
 ### Editor support, without extensions
 
@@ -262,7 +268,7 @@ Scribra assumes a template may be hostile. It offers:
   a code (`SBRnnnn`), a category and a source location. The parser,
   renderer and HTML compiler are fuzzed.
 
-Read the [security model](docs/security-model.md) before you expose
+Read the [security model](https://github.com/hakistack/scribra/blob/main/docs/security-model.md) before you expose
 Scribra to user input. Host functions you register are trusted code.
 
 ## Compatibility
@@ -277,20 +283,20 @@ behavioral reference, and every number below comes from an automated run.
 | Differential cases with byte-identical output | **20,727 / 20,921** (99.07%) |
 
 The remaining differential cases are
-[documented divergences](docs/compatibility-matrix.md). The Liquid fixtures
+[documented divergences](https://github.com/hakistack/scribra/blob/main/docs/compatibility-matrix.md). The Liquid fixtures
 (18) and the .NET AST-visualizer fixtures (2) are not run. The details are
-in the [compatibility report](docs/compatibility-report.md).
+in the [compatibility report](https://github.com/hakistack/scribra/blob/main/docs/compatibility-report.md).
 
 ## Crates
 
 | Crate | Role |
 |---|---|
-| [`scribra`](crates/scribra) | The public API: `Engine`, `Template`, `Script`, `Expression` and `context!` |
-| [`scribra-syntax`](crates/scribra-syntax) | Lexer, parser, AST and diagnostics |
-| [`scribra-runtime`](crates/scribra-runtime) | Value model, interpreter, limits and sandbox |
-| [`scribra-stdlib`](crates/scribra-stdlib) | The eight builtin namespaces |
-| [`scribra-html`](crates/scribra-html) | HTML frontend with context-aware escaping |
-| [`scribra-cli`](crates/scribra-cli) | The `scribra` command: `check` and `gen-editor-data` |
+| [`scribra`](https://github.com/hakistack/scribra/tree/main/crates/scribra) | The public API: `Engine`, `Template`, `Script`, `Expression` and `context!` |
+| [`scribra-syntax`](https://github.com/hakistack/scribra/tree/main/crates/scribra-syntax) | Lexer, parser, AST and diagnostics |
+| [`scribra-runtime`](https://github.com/hakistack/scribra/tree/main/crates/scribra-runtime) | Value model, interpreter, limits and sandbox |
+| [`scribra-stdlib`](https://github.com/hakistack/scribra/tree/main/crates/scribra-stdlib) | The eight builtin namespaces |
+| [`scribra-html`](https://github.com/hakistack/scribra/tree/main/crates/scribra-html) | HTML frontend with context-aware escaping |
+| [`scribra-cli`](https://github.com/hakistack/scribra/tree/main/crates/scribra-cli) | The `scribra` command: `check` and `gen-editor-data` |
 
 ## Status and roadmap
 
@@ -306,31 +312,31 @@ namespaces.
 - [x] Async rendering and compiled-template caching
 - [ ] LSP and WASM bindings
 
-See the [implementation status](docs/implementation-status.md) and the
-[roadmap](docs/implementation-roadmap.md).
+See the [implementation status](https://github.com/hakistack/scribra/blob/main/docs/implementation-status.md) and the
+[roadmap](https://github.com/hakistack/scribra/blob/main/docs/implementation-roadmap.md).
 
 ## Documentation
 
 | Topic | Documents |
 |---|---|
-| Design | [Architecture](docs/architecture.md), [decision records](docs/decisions/) |
-| Language | [Language specification](docs/language-specification.md), [runtime semantics](docs/runtime-semantics.md) |
-| HTML | [HTML mode guide](docs/html-mode.md) |
-| Security | [Security model](docs/security-model.md) |
-| Compatibility | [Matrix](docs/compatibility-matrix.md), [report](docs/compatibility-report.md) |
-| Performance | [Performance strategy](docs/performance-strategy.md) |
+| Design | [Architecture](https://github.com/hakistack/scribra/blob/main/docs/architecture.md), [decision records](https://github.com/hakistack/scribra/tree/main/docs/decisions) |
+| Language | [Language specification](https://github.com/hakistack/scribra/blob/main/docs/language-specification.md), [runtime semantics](https://github.com/hakistack/scribra/blob/main/docs/runtime-semantics.md) |
+| HTML | [HTML mode guide](https://github.com/hakistack/scribra/blob/main/docs/html-mode.md) |
+| Security | [Security model](https://github.com/hakistack/scribra/blob/main/docs/security-model.md) |
+| Compatibility | [Matrix](https://github.com/hakistack/scribra/blob/main/docs/compatibility-matrix.md), [report](https://github.com/hakistack/scribra/blob/main/docs/compatibility-report.md) |
+| Performance | [Performance strategy](https://github.com/hakistack/scribra/blob/main/docs/performance-strategy.md) |
 
 ## Contributing
 
-Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md). Report
-security issues privately, as described in [SECURITY.md](SECURITY.md).
+Contributions are welcome. See [CONTRIBUTING.md](https://github.com/hakistack/scribra/blob/main/CONTRIBUTING.md). Report
+security issues privately, as described in [SECURITY.md](https://github.com/hakistack/scribra/blob/main/SECURITY.md).
 
 ## License
 
-Scribra is licensed under the [BSD 2-Clause license](LICENSE).
+Scribra is licensed under the [BSD 2-Clause license](https://github.com/hakistack/scribra/blob/main/LICENSE).
 
 Scriban is Copyright (c) Alexandre Mutel and is also BSD-2-Clause. Scribra
 contains no Scriban source code. Its test fixtures and documentation
 examples are vendored, with their license and notice, under
-[`tests/compatibility/upstream`](tests/compatibility/upstream). Scribra is
+[`tests/compatibility/upstream`](https://github.com/hakistack/scribra/tree/main/tests/compatibility/upstream). Scribra is
 not affiliated with the Scriban project.
