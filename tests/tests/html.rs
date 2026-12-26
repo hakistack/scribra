@@ -261,6 +261,57 @@ fn unescapable_contexts_are_compile_errors() {
     assert!(engine.compile_html(r#"<script>if (a<b) {}</script><div onclick="go()" style="x:y">"#).is_ok());
 }
 
+/// A `<` in text can join the value after it into a tag, whatever the escaping.
+#[test]
+fn values_cannot_complete_a_tag() {
+    let engine = Engine::new();
+    let bare_lt = [
+        "<p>John <{{ x }}></p>",
+        "<p></{{ x }}></p>",
+        // whitespace control removes the gap
+        "<p>< {{- x }}></p>",
+        "<p>< {{~ x }}></p>",
+        // escape blocks
+        "<p><{%{}%}{{ x }}></p>",
+        "<p>{%{<}%}{{ x }}></p>",
+        // tags that a directive removes from the output
+        r#"<p><<template sb-if="x">{{ x }}</template>></p>"#,
+        r#"<p><<template sb-text="x"></template>></p>"#,
+        "<p><<b sb-if=\"no\">b</b>{{ x }}></p>",
+        "<p><\n  <b sb-if=\"no\">b</b>{{ x }}></p>",
+        r#"<p><template sb-if="x"><</template>{{ x }}></p>"#,
+        "<textarea><{{ x }}></textarea>",
+    ];
+    for source in bare_lt {
+        let (code, ..) = compile_error(&engine, source);
+        assert_eq!(code, codes::HTML_UNSAFE_CONTEXT.0, "{source}");
+    }
+    assert_eq!(compile_error(&engine, "<p>\nJohn <{{ x }}></p>").1, 2);
+    // Markup that an escape block leaves open would hold the value after it.
+    for source in [
+        "<p>{%{<img }%}{{ x }}></p>",
+        "<p>{%{<a title=\"}%}{{ x }}{%{\">}%}</p>",
+        "<p>{%{<script>}%}{{ x }}{%{</script>}%}</p>",
+    ] {
+        let (code, ..) = compile_error(&engine, source);
+        assert_eq!(code, codes::HTML_MARKUP.0, "{source}");
+    }
+
+    let model = context! { x: "img src=x" };
+    let allowed = [
+        ("<p>John &lt;{{ x }}></p>", "<p>John &lt;img src=x></p>"),
+        ("<p>a < {{ x }}</p>", "<p>a < img src=x</p>"),
+        ("<p>{%{< }%}{{- x }}</p>", "<p>< img src=x</p>"),
+        ("<p>1 <2 {{ x }}</p>", "<p>1 <2 img src=x</p>"),
+        ("<p>{%{<b>{{ y }}</b> a < b }%}{{ x }}</p>", "<p><b>{{ y }}</b> a < b img src=x</p>"),
+        ("<p>{%{<script>f({{ y }})</script>}%}{{ x }}</p>", "<p><script>f({{ y }})</script>img src=x</p>"),
+        ("<title>a <</title><textarea><</textarea>", "<title>a <</title><textarea><</textarea>"),
+    ];
+    for (source, expected) in allowed {
+        assert_eq!(render_html(source, &model), expected, "{source}");
+    }
+}
+
 // ----- capabilities ----------------------------------------------------------
 
 #[test]

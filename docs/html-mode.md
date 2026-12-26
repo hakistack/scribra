@@ -142,6 +142,7 @@ children. A `<template>` without directives is emitted as is.
 | Attribute values | `html.escape` |
 | URL attributes (`href`, `src`, `action`, `formaction`, `srcset`, ...) | Scheme allowlist (`http`, `https`, `mailto`, `tel` by default, `HtmlOptions::url_schemes`), then escaping. A blocked URL becomes `about:invalid#sb-blocked` |
 | Event handlers (`onclick`, ...), `style`, `srcdoc`, `<script>`, `<style>`, SVG animation values | Compile error (`SBR1103`) |
+| Right after a literal `<` or `</`, as in `John <{{ email }}>` | Compile error (`SBR1103`), because the value could complete a tag. Write `&lt;` |
 
 Notes:
 - Static template text is never changed.

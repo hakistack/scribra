@@ -208,7 +208,8 @@ injection:
   `about:invalid#sb-blocked`.
 - **Places that escaping cannot make safe** reject `{{ }}` at compile
   time. These are `<script>`, `<style>`, event handlers, `style=`,
-  `srcdoc` and SVG animation values.
+  `srcdoc`, SVG animation values and the position right after a literal
+  `<`.
 - **The model cannot turn escaping off.** Escaping is compiled into the
   template, not a function a model key could shadow.
 

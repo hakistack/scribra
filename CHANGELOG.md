@@ -108,6 +108,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- HTML mode let a value complete a tag: `John <{{ email }}>` with a model
+  value such as `img src=x onerror=...` rendered a live element, although
+  the value was escaped. A literal `<` or `</` that could join a value is now
+  a compile error (`SBR1103`; write `&lt;`), and so is a `{%{ }%}` block that
+  leaves markup open (`SBR1101`).
 - Stack overflows (which abort the process) when deeply nested data is
   dropped (ADR 0014, amendment):
   - values nested by a template, such as `a = [a]` in a loop: from 900

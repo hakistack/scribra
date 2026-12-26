@@ -95,15 +95,36 @@ fn span(start: usize, end: usize) -> Span {
 /// Tokenizes `text`. Errors are collected; tokenizing continues after them
 /// where it can.
 pub(crate) fn tokenize(text: &str) -> (Vec<Token>, Vec<TokenError>) {
-    let mut t =
-        Tokenizer { text, bytes: text.as_bytes(), pos: 0, tokens: Vec::new(), errors: Vec::new(), text_start: 0 };
+    run(text, false)
+}
+
+fn run(text: &str, literal: bool) -> (Vec<Token>, Vec<TokenError>) {
+    let mut t = Tokenizer {
+        text,
+        bytes: text.as_bytes(),
+        literal,
+        pos: 0,
+        tokens: Vec::new(),
+        errors: Vec::new(),
+        text_start: 0,
+    };
     t.run();
     (t.tokens, t.errors)
+}
+
+/// Whether the content of an escape block ends inside a tag, a comment or a
+/// raw-text element, so that the text after the block would land there.
+fn leaves_markup_open(content: &str) -> bool {
+    let (tokens, errors) = run(content, true);
+    let last_tag = tokens.iter().rev().find(|t| matches!(t, Token::StartTag(_) | Token::EndTag(_)));
+    !errors.is_empty() || matches!(last_tag, Some(Token::StartTag(t)) if !t.self_closing && is_raw_text(&t.name))
 }
 
 struct Tokenizer<'a> {
     text: &'a str,
     bytes: &'a [u8],
+    /// `{{` and `{%{` are plain text (the content of an escape block).
+    literal: bool,
     pos: usize,
     tokens: Vec<Token>,
     errors: Vec<TokenError>,
@@ -137,12 +158,17 @@ impl Tokenizer<'_> {
         let len = self.bytes.len();
         while self.pos < len {
             let b = self.bytes[self.pos];
-            if b == b'{' && self.starts_with(self.pos, "{{") {
+            if b == b'{' && !self.literal && self.starts_with(self.pos, "{{") {
                 self.skip_code_block();
                 continue;
             }
-            if b == b'{' && self.starts_with(self.pos, "{%{") {
-                self.pos = self.find(self.pos + 3, "}%}").map_or(len, |i| i + 3);
+            if b == b'{' && !self.literal && self.starts_with(self.pos, "{%{") {
+                let start = self.pos;
+                let end = self.find(start + 3, "}%}");
+                self.pos = end.map_or(len, |i| i + 3);
+                if leaves_markup_open(&self.text[start + 3..end.unwrap_or(len)]) {
+                    self.error(start, self.pos, "Close the markup opened inside `{%{ }%}` before the block ends");
+                }
                 continue;
             }
             if b != b'<' {
@@ -182,7 +208,8 @@ impl Tokenizer<'_> {
                 self.flush_text(start);
                 self.start_tag(start);
             } else {
-                // A lone `<` is text.
+                // A lone `<` is text. The compiler refuses it where a value
+                // could complete it into a tag.
                 self.pos += 1;
             }
         }

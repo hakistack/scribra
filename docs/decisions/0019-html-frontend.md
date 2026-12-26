@@ -210,7 +210,17 @@ Each dynamic value is escaped for the place it lands:
 | URL attribute | The URL check below runs on the assembled value, then dynamic parts are escaped as attribute values. URL attributes are `href`, `src`, `action`, `formaction`, `cite`, `poster`, `background`, `longdesc`, `usemap`, `ping`, `manifest`, `codebase`, `xlink:href`, `lowsrc`, `dynsrc`, `classid`, `archive`, `profile`, `icon`, `data` (on `object`), and each candidate of `srcset`/`imagesrcset` |
 | `script`, `style`, event handler attributes, `style` and `srcdoc` attributes | **Compile error** (`SBR1103`) for any dynamic value, also through `sb-attr:`. `script`/`style` content is the one exception: it is allowed with `sb-raw` |
 | `values`, `to`, `from`, `by` and `attributeName` of SVG `<animate>`, `<set>`, `<animateMotion>`, `<animateTransform>`, `<animateColor>` | **Compile error** (`SBR1103`): an animation can set any attribute, such as `href`, to a `javascript:` URL, so these values cannot be checked like a URL attribute |
+| Text right after a literal `<` or `</` | **Compile error** (`SBR1103`), see below |
 | Comments | Never evaluated |
+
+**A `<` before a value.** In `John <{{ email }}>`, a value such as
+`img src=x onerror=...` completes a tag without any character that escaping
+changes. Static text that ends in `<` or `</` is therefore refused. The
+check runs on the text after whitespace control (`< {{- x }}`) and does not
+look at what follows, because a directive can remove the next element from
+the output (`<<b sb-if="a">...</b>{{ x }}`). The author writes `&lt;`. For
+the same reason, a `{%{ }%}` block must not leave a tag, a comment or a
+raw-text element open (`SBR1101`).
 
 **Event handlers.** An attribute is an event handler when its name is
 `on` followed by a known event name: the event handler attributes of the

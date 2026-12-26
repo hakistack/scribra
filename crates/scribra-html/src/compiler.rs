@@ -869,7 +869,7 @@ impl<'a> Compiler<'a> {
                 Node::RawText(span) | Node::Text(span) => *span,
                 _ => continue,
             };
-            if matches!(tag, "textarea" | "title") {
+            if matches!(tag, "textarea" | "title") && self.has_code(span) {
                 self.text(span, out, false);
             } else if d.raw.is_some() && matches!(tag, "script" | "style") {
                 self.text(span, out, true);
@@ -890,21 +890,44 @@ impl<'a> Compiler<'a> {
 
     // ----- text and {{ }} ----------------------------------------------------
 
+    fn has_code(&self, span: Span) -> bool {
+        let text = self.slice(span);
+        text.contains("{{") || text.contains("{%{")
+    }
+
     /// Emits text, compiling its `{{ }}` blocks. `raw` writes values
     /// unescaped (`sb-raw`).
     fn text(&mut self, span: Span, out: &mut Out, raw: bool) {
-        let text = self.slice(span);
-        if !text.contains("{{") && !text.contains("{%{") {
-            out.raw(span);
-            return;
-        }
+        let pieces = if self.has_code(span) { self.pieces(span, false) } else { vec![Piece::Raw(span)] };
         let context = if raw { EscapeContext::Raw } else { EscapeContext::Text };
-        for piece in self.pieces(span, false) {
+        for piece in pieces {
             match piece {
-                Piece::Raw(span) => out.raw(span),
+                Piece::Raw(span) => {
+                    if !raw {
+                        self.refuse_open_tag(span);
+                    }
+                    out.raw(span);
+                }
                 Piece::Expr(expr) => out.expr(escape(context.clone(), expr)),
                 Piece::Stmt(stmt) => out.push(stmt),
             }
+        }
+    }
+
+    /// Refuses static text that ends in `<` or `</`: a value written right
+    /// after it would become a tag name and attributes, which hold no
+    /// character that escaping changes. What follows does not matter,
+    /// because directives can remove it from the output.
+    fn refuse_open_tag(&mut self, span: Span) {
+        let text = self.slice(span);
+        let before_slash = text.strip_suffix('/').unwrap_or(text);
+        if before_slash.ends_with('<') {
+            let start = span.start + before_slash.len() as u32 - 1;
+            self.error(
+                codes::HTML_UNSAFE_CONTEXT,
+                Span::new(start, span.end),
+                "This `<` can turn the text after it into a tag, which escaping cannot make safe; write `&lt;`",
+            );
         }
     }
 
