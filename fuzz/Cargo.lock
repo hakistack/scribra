@@ -499,7 +499,7 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
 name = "scribra"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "num-bigint",
  "scribra-html",
@@ -520,14 +520,14 @@ dependencies = [
 
 [[package]]
 name = "scribra-html"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "scribra-syntax",
 ]
 
 [[package]]
 name = "scribra-runtime"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "indexmap",
  "num-bigint",
@@ -540,7 +540,7 @@ dependencies = [
 
 [[package]]
 name = "scribra-stdlib"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "base64",
  "hmac",
@@ -557,7 +557,7 @@ dependencies = [
 
 [[package]]
 name = "scribra-syntax"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "num-bigint",
  "num-traits",

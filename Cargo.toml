@@ -20,7 +20,7 @@ default-members = [
 ]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.88"
 license = "BSD-2-Clause"
@@ -31,11 +31,11 @@ keywords = ["template", "scripting", "scriban", "sandbox", "engine"]
 categories = ["template-engine", "text-processing"]
 
 [workspace.dependencies]
-scribra-syntax = { path = "crates/scribra-syntax", version = "0.2.0" }
-scribra-runtime = { path = "crates/scribra-runtime", version = "0.2.0" }
-scribra-stdlib = { path = "crates/scribra-stdlib", version = "0.2.0" }
-scribra-html = { path = "crates/scribra-html", version = "0.2.0" }
-scribra = { path = "crates/scribra", version = "0.2.0" }
+scribra-syntax = { path = "crates/scribra-syntax", version = "0.3.0" }
+scribra-runtime = { path = "crates/scribra-runtime", version = "0.3.0" }
+scribra-stdlib = { path = "crates/scribra-stdlib", version = "0.3.0" }
+scribra-html = { path = "crates/scribra-html", version = "0.3.0" }
+scribra = { path = "crates/scribra", version = "0.3.0" }
 
 # CLI only (crates/scribra-cli); never a dependency of the library crates.
 clap = { version = "4.6", features = ["derive"] }

@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-27
+
 All 21,006 differential cases now give the output of Scriban 7.7.0, byte for
 byte. 0.2.0 differed in 194 of its 20,971.
 
