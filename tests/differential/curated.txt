@@ -446,3 +446,73 @@ d
 {{ 1.5 | math.format "N" "a\nb" }}
 === eval-error-source
 {{ "1 << 99999" | object.eval }}
+=== char-values
+{{ c = array.first "abc"; [c] }}|{{ {a: c} }}|{{ c }}|{{ object.typeof c }}|{{ object.kind c }}|{{ object.to_json [c] }}|{{ c.size }}|{{ object.size c }}
+=== char-operators
+{{ c = array.first "abc"; [c + 1, 1 + c, c + c, c * 2, c == "a", c == 97, c < "b", c == null] }}|{{ case c; when 97; "n"; when "a"; "s"; end }}
+=== char-equality
+{{ c = array.first "abc"; [c, "a", 97, c] | array.uniq }}|{{ ["a", 97] | array.contains c }}|{{ [c] | array.contains c }}|{{ [c] == ["a"] }}
+=== char-as-int
+{{ c = array.first "\tb"; "xyz" | string.pad_left c }}|{{ [1, 2] | array.limit c }}|{{ [1, 2] | array.offset c }}|{{ math.abs c }}|{{ object.format c "x" }}
+=== char-as-double
+{{ array.first "7" | math.ceil }}
+=== char-as-list
+{{ for x in array.first "abc"; x; end }}
+=== char-indexed
+{{ c = array.first "abc"; c[0] }}
+=== char-negated
+{{ -(array.first "abc") }}
+=== char-sort-mixed
+{{ [array.first "b", "a"] | array.sort }}
+=== char-loop
+{{ for c in "a\n<" }}[{{ c }}{{ object.typeof c }}{{ [c] }}]{{ end }}|{{ func f; ret $; end; f(^"ab") }}|{{ x = "abc"[1]; [x] }}
+=== callback-converts
+{{ "ab" | array.each @string.upcase }}|{{ [1, 2.5] | array.each @string.size }}|{{ [1, true] | array.filter @string.size }}|{{ [12, 3] | array.any @string.contains "2" }}|{{ [true] | array.each @math.ceil }}
+=== callback-converts-error
+{{ ["x"] | array.each @math.ceil }}
+=== callback-missing-argument
+{{ [1] | array.each @string.append }}
+=== long-literal
+{{ x = -2147483648; math.format x "X" }}|{{ math.format (x + 0) "X" }}|{{ -x }}|{{ -(x + 0) }}|{{ [x, x + 0] | array.uniq }}|{{ [x + 0] | array.contains x }}|{{ [x + 0, x] | array.sort }}|{{ x == x + 0 }}
+=== long-sources
+{{ math.format (string.to_long "-1") "X" }}|{{ math.format (string.to_int "-1") "X" }}|{{ [1] | array.contains (string.to_long "1") }}|{{ [(timespan.from_seconds 1).ticks] | array.contains 10000000 }}
+=== long-fitted
+{{ (string.to_long "5") + 1 + [] }}
+=== long-error
+{{ (-(-2147483648)) + [] }}
+=== bigint-negated-literal
+{{ -9223372036854775808 + [] }}
+=== pair-values
+{{ o = {a: 1, b: "z"}; p = array.first o; p }}|{{ p.key }}{{ p["value"] }}|{{ p == array.first o }}|{{ object.kind p }}|{{ object.size p }}|{{ object.keys p }}|{{ p.empty? }}|{{ object.to_json p }}|{{ [p] | array.contains (array.first o) }}|{{ [1] + [p] }}
+=== pair-nested-equality
+{{ p = array.first {a: array.first {b: 1}}; q = array.first {a: array.first {b: 1}}; r = array.first {a: array.first {b: 2}}; p == q }}{{ p == r }}
+=== pair-expanded
+{{ func n; ret $; end; n ^{a: 1, b: 2} }}
+=== pair-readonly
+{{ p = array.first {a: 1}; p.key = "x" }}
+=== pair-not-a-list
+{{ for x in array.first {a: 1}; x; end }}
+=== pair-not-an-array
+{{ [1] + (array.first {a: 1}) }}
+=== pair-not-a-dictionary
+{{ object.has_key (array.first {a: 1}) "key" }}
+=== pair-with
+{{ with array.first {a: 1}; key; end }}
+=== date-enums
+{{ d = date.parse "2020-01-02"; w = d.day_of_week; [w, d.kind] }}|{{ w }}|{{ w == 4 }}|{{ w == "Thursday" }}|{{ w + 1 }}|{{ w + "!" }}|{{ w == true }}|{{ object.typeof w }}|{{ object.to_json [w, d.kind] }}|{{ [w] | array.contains 4 }}|{{ object.values w }}
+=== date-enum-format
+{{ w = (date.parse "2020-01-02").day_of_week; for f in ["D", "X", "G"]; object.format w f; " "; end }}|{{ a = [4, 5, 6, 7, 8]; a[w] }}|{{ math.is_number w }}|{{ string.upcase w }}|{{ (date.parse "2020-01-02 03:04").kind }}
+=== date-enum-long
+{{ (date.parse "2020-01-02").day_of_week + 4294967296 }}
+=== date-enum-negated
+{{ -(date.parse "2020-01-02").day_of_week }}
+=== bigint-to-json-shapes
+{{ object.to_json [-9223372036854775809, 99999999999999999999, 1 << 80, 9223372036854775807] }}
+=== empty-as-int
+{{ [1, 2] | array.limit empty }}
+=== string-index-past-end
+{{ "abc"[9] }}
+=== pad-negative
+{{ "a" | string.pad_left (-5) }}
+=== date-enum-contains
+{{ w = [(date.parse "2020-01-02").day_of_week]; for x in [4, 5, 4294967300, 4.0, "Thursday", " Thursday ", "thursday", "4", "Monday", "x", "", null]; w | array.contains x; " "; end }}|{{ [(date.parse "2019-12-31").day_of_week] | array.contains (date.parse "2020-01-02").kind }}|{{ [(date.parse "2020-01-01").day_of_week] | array.contains "Monday, Tuesday" }}|{{ [(date.parse "2020-01-06").day_of_week] | array.contains true }}

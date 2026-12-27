@@ -92,6 +92,7 @@ impl Num {
     pub(crate) fn from_value(value: &Value) -> Option<Num> {
         Some(match value {
             Value::Int(i) => Num::I64(*i, if i32::try_from(*i).is_ok() { 32 } else { 64 }),
+            Value::Long(i) => Num::I64(i64::from(*i), 64),
             Value::BigInt(b) => Num::BigInt((**b).clone()),
             Value::Double(d) => Num::Double(*d),
             Value::Float(f) => Num::Float(*f),

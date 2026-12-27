@@ -9,9 +9,8 @@ in [language-specification.md](language-specification.md).
 
 The rules follow Scriban 7.7.0 (`ScriptBinaryExpression`,
 `ScriptUnaryExpression`, `TemplateContext`). The automated comparison is
-summarized in [compatibility-report.md](compatibility-report.md): 20777 of
-20971 differential cases are identical, and the 194 others are documented
-intentional divergences (ADR 0007).
+summarized in [compatibility-report.md](compatibility-report.md): all 21006
+differential cases are identical.
 
 ## 1. Binary operators
 
@@ -23,8 +22,8 @@ intentional divergences (ADR 0007).
 2. **`&&` / `||`** convert both sides with truthiness and return a boolean.
    The interpreter short-circuits: the right side is not evaluated when the
    left decides.
-3. **Strings.** If either side is a string the operation is textual (section
-   3).
+3. **Strings.** If either side is a string or a character the operation is
+   textual (section 3).
 4. **`null`.** If either side is `null`: `==` is true only when both are
    null, `!=` is its negation, `<`, `<=`, `>`, `>=` are `false`, and every
    other operator yields `null` (`null + 1` is `null`).
@@ -36,7 +35,8 @@ intentional divergences (ADR 0007).
 7. **Numbers, booleans, dates** (sections 2 and 5).
 8. **Anything else:** `==` / `!=` use value equality for primitives and
    reference equality for objects and functions (`{a:1} == {a:1}` is
-   `false`, `x == x` is `true`); other operators fail with `Unsupported
+   `false`, `x == x` is `true`; two `{key, value}` pairs compare their key
+   and value); other operators fail with `Unsupported
    types `...` <op> `...` for binary operation`.
 
 ## 2. Numbers
@@ -50,7 +50,10 @@ int < long < bigint < float < double < decimal
 ```
 
 `int` and `long` are both stored as `Value::Int(i64)`; the type name is
-`int` when the value fits in 32 bits and `long` otherwise. Booleans used with
+`int` when the value fits in 32 bits and `long` otherwise. A `long` that
+fits in 32 bits (`-2147483648`, `string.to_long "5"`, `ticks`) is
+`Value::Long`; the result of an operator on it is fitted again. The
+`day_of_week` and `kind` of a date count as their number next to an `int`. Booleans used with
 numbers count as `1`/`0` (`true + 1` is `2`, `true == 1` is `true`).
 
 Integer arithmetic (`+`, `-`, `*`, `//`, `%`, shifts) is exact: it is
@@ -174,7 +177,8 @@ string limit or the timeout stops a huge one early.
 
 - `!x` is the negated truthiness.
 - `-x` negates numbers exactly, except that `-int.MinValue` and
-  `-long.MinValue` wrap to themselves like unchecked C#; `+x` returns a
+  `-long.MinValue` wrap to themselves like unchecked C# (the literal
+  `-2147483648` is a `long`, so negating it gives `2147483648`); `+x` returns a
   number unchanged. Both fail on `null` (`Operator `-` is not supported`) and
   on non-numeric values (`Cannot negate(-)/positive(+) a non-numeric value`).
 - `@f` returns the function value without calling it; `^list` expands
@@ -262,7 +266,8 @@ reference engine):
 Further rules:
 
 - Negative indices count from the end (`x[-1]`). Indexing a string returns
-  a one-character string (one UTF-16 code unit); assigning into a string
+  a one-character string (one UTF-16 code unit), while enumerating it gives
+  characters (`Value::Char`), which are not strings outside operators; assigning into a string
   fails (`Cannot replace a character in a string`).
 - `size` is a member of strings, arrays and ranges; arrays may also carry
   named members (`a["name"] = 1`).
@@ -273,7 +278,8 @@ Further rules:
 ## 10. Functions and recursion
 
 - A call binds arguments against the callee's parameters (positional,
-  named, defaults, variadic), converts host arguments by `ParamKind`, then
+  named, defaults, variadic), converts host arguments by `ParamKind` (also
+  when a builtin such as `array.each` makes the call), then
   either invokes the host closure or pushes a function scope with `$` (a
   read-only array of the arguments), the declared parameters, and `$$` when
   called through `wrap`.

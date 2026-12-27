@@ -41,5 +41,5 @@ pub use loader::{AsyncTemplateLoader, CachePolicy, IncludeRequest, MemoryLoader,
 pub use output::{FmtOutput, IoOutput, Output};
 pub use scribra_syntax::Span;
 pub use task::{AsyncRun, BoxFuture, RenderTask};
-pub use time::{DateTime, TimeSpan};
+pub use time::{DateEnum, DateKind, DateTime, DayOfWeek, TimeSpan};
 pub use value::{Array, Object, Range, ReadOnlyError, Value};

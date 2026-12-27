@@ -1,6 +1,6 @@
 # 0007. Value model
 
-- Status: Accepted (amended 2026-12-06: lazy ranges for any bounds, collection versions; 2026-12-27: budgets of lazy sequences)
+- Status: Accepted (amended 2026-12-06: lazy ranges for any bounds, collection versions; 2026-12-27: budgets of lazy sequences; 2026-12-27: characters, longs, pairs and date enums)
 - Date: 2026-12-06
 
 ## Context
@@ -91,9 +91,8 @@ Negative:
 
 ## Compatibility impact
 
-These are intentional divergences. Each is listed per case in
-`tests/differential/known-divergences.toml` (194 cases in total), and the
-differential test fails if a listed case starts matching (ADR 0015):
+Until the amendment on characters, longs, pairs and date enums below, this
+model differed from Scriban in 194 differential cases:
 
 - **92 cases, int/long naming.** Scriban types the literal `-2147483648` as
   `-(2147483648L)`, a `long` whose value fits in `int`. Scribra names it
@@ -153,3 +152,33 @@ and never read can fail in Scribra and pass in Scriban.
 
 Scriban 7.7.0 also stopped reading arrays by index under `offset` and `limit`:
 a change made by the loop body now fails there too, and Scribra does the same.
+
+## Amendment (2026-12-27): characters, longs, pairs and date enums
+
+The four merged types above caused every remaining difference in the
+differential suite. They now exist, so all of its cases match:
+
+- **`Char(char)`** is an item of an enumerated string. `ops::binary` turns it
+  into a string first, as Scriban does, so operators need no rules for it. It
+  holds a Unicode character, not a UTF-16 unit: a Rust string cannot hold half
+  of a surrogate pair, so `s = s + c` in a loop would destroy an emoji. The
+  cost is that `"a😀" | array.size` is 2, where Scriban says 3.
+- **`Long(i32)`** is a `long` whose value fits in an `int`, which only a few
+  sources produce: a negated literal, `string.to_long`, `ticks`. `Int(i64)`
+  still holds everything else, and every operator result is fitted to it, so
+  arithmetic did not change. The payload is an `i32` so that a value has one
+  representation per .NET type.
+- **`BigInt`** can hold a value that fits in an `i64`, from the literal
+  `-9223372036854775808`.
+- **Pairs** are objects with a flag (`Object::is_pair`), not a new variant:
+  hosts and `p.key` read them as before. They are read-only, are not
+  dictionaries or lists, and compare by key and value.
+- **`DateEnum`** is the `day_of_week` or `kind` of a date.
+
+`object.to_json` writes a big integer as an object of its .NET properties.
+That loses the digits, but it is what Scriban templates get.
+
+This replaces the two rejected alternatives above. The host API did grow by
+three variants, and a host `match` on `Value` must handle them. Functions with
+typed parameters are not affected: a `String` parameter receives a character
+as text, and `i64` receives a `Long`.

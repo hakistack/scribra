@@ -6,6 +6,45 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+All 21,006 differential cases now give the output of Scriban 7.7.0, byte for
+byte. 0.2.0 differed in 194 of its 20,971.
+
+### Added
+
+- `Value::Char`, `Value::Long` and `Value::DateEnum`, the .NET types behind
+  those cases. A `match` on `Value` without a `_` arm needs them.
+- `Object::is_pair`, `Value::long`, `Context::convert_first_argument` and
+  `DateTime::weekday`.
+
+### Changed
+
+- **Characters**: enumerating a string (`for`, `array.*`, `^`) gives
+  characters, not one-letter strings. They print without quotes inside a list
+  (`[a, b]`), have no `size`, are a `number` for `object.typeof`, and never
+  equal a string in `array.contains` and `array.uniq`. Operators (`+`, `==`,
+  `case`) still treat them as strings.
+- **Object entries**: the `{key, value}` items of an enumerated object are
+  read-only, cannot be enumerated, and equal each other by key and value. `^`
+  expands an object into them.
+- **Dates**: `day_of_week` and `kind` print their names (`Thursday`, `Local`),
+  and `kind` is no longer a string. Both still compute and serialize as
+  numbers.
+- **Integers**: `-2147483648`, `string.to_long` and `ticks` are `long` even
+  when small, which shows in type names, in `array.contains`, and in
+  hexadecimal formats.
+- `object.to_json` writes integers beyond 64 bits as .NET does, as an object
+  of properties (`{"IsPowerOfTwo":...}`). Convert them to a string first to
+  keep the digits.
+- `empty` is no longer accepted where a function or operator needs an integer.
+
+### Fixed
+
+- Functions passed to `array.each`, `array.filter`, `array.any` and
+  `array.join` convert their arguments and check how many they get:
+  `[1, 2] | array.each @string.size` gave `[0, 0]`.
+- Error messages of an index past the end of a string and of a negative
+  padding width.
+
 ## [0.2.0] - 2026-12-27
 
 The reference engine is now Scriban 7.7.0 (0.1.0 followed 7.6.1).

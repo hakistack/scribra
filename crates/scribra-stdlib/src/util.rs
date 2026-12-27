@@ -4,8 +4,8 @@ use std::cmp::Ordering;
 
 use num_bigint::BigInt;
 use scribra_runtime::{
-    Args, Array, Context, Effects, Function, Object, ParamInfo, ParamKind, Result, RuntimeError, Signature, Span,
-    Value, VarParams,
+    Args, Array, Context, DateEnum, Effects, Function, Object, ParamInfo, ParamKind, Result, RuntimeError, Signature,
+    Span, Value, VarParams,
 };
 
 /// A parameter declaration: name, kind, optional default and whether
@@ -195,17 +195,8 @@ pub(crate) fn enumerate(ctx: &mut Context<'_>, span: Span, value: &Value) -> Res
             ctx.exit_loop_scope();
             return Ok(items);
         }
-        Value::String(s) => s.chars().map(|c| Value::from(c.to_string())).collect(),
-        Value::Object(o) => o
-            .entries()
-            .into_iter()
-            .map(|(k, v)| {
-                let pair = Object::new();
-                pair.insert("key", Value::String(k));
-                pair.insert("value", v);
-                Value::Object(pair)
-            })
-            .collect(),
+        Value::String(s) => s.chars().map(Value::Char).collect(),
+        Value::Object(o) if !o.is_pair() => o.entries().into_iter().map(|(k, v)| ctx.new_pair(k, v)).collect(),
         _ => Vec::new(),
     };
     ctx.enter_loop_scope();
@@ -226,34 +217,11 @@ pub(crate) fn iterator(ctx: &mut Context<'_>, items: Vec<Value>) -> Value {
     Value::Array(array)
 }
 
-/// .NET `object.Equals` between two boxed values: same runtime type and
-/// equal value; reference equality for collections.
-pub(crate) fn dotnet_equals(a: &Value, b: &Value) -> bool {
-    match (a, b) {
-        (Value::Null, Value::Null) => true,
-        (Value::Bool(x), Value::Bool(y)) => x == y,
-        (Value::Int(x), Value::Int(y)) => x == y && is_i32(*x) == is_i32(*y),
-        (Value::BigInt(x), Value::BigInt(y)) => x == y,
-        (Value::Double(x), Value::Double(y)) => x == y || (x.is_nan() && y.is_nan()),
-        (Value::Float(x), Value::Float(y)) => x == y || (x.is_nan() && y.is_nan()),
-        (Value::Decimal(x), Value::Decimal(y)) => x == y,
-        (Value::String(x), Value::String(y)) => x == y,
-        (Value::DateTime(x), Value::DateTime(y)) => x == y,
-        (Value::TimeSpan(x), Value::TimeSpan(y)) => x == y,
-        (Value::Array(x), Value::Array(y)) => x.ptr_eq(y),
-        (Value::Object(x), Value::Object(y)) => x.ptr_eq(y),
-        (Value::Function(x), Value::Function(y)) => x.ptr_eq(y),
-        (Value::Range(x), Value::Range(y)) => x == y,
-        (Value::Empty, Value::Empty) => true,
-        _ => false,
-    }
-}
-
 fn is_i32(v: i64) -> bool {
     i32::try_from(v).is_ok()
 }
 
-/// A key under which [`dotnet_equals`] values hash: values equal under
+/// A key under which [`scribra_runtime::ops::values_equal`] values hash: values equal under
 /// it have equal keys, values with different keys are never equal. `None`
 /// for kinds compared by reference or by structure.
 #[derive(PartialEq, Eq, Hash)]
@@ -261,8 +229,10 @@ pub(crate) enum EqKey<'a> {
     Null,
     Bool(bool),
     Int(i64),
+    Long(i32),
     Double(u64),
     String(&'a str),
+    Char(char),
 }
 
 impl<'a> EqKey<'a> {
@@ -272,18 +242,15 @@ impl<'a> EqKey<'a> {
             Value::Bool(b) => EqKey::Bool(*b),
             // an i64 decides its own width (`is_i32`), so equal ints share it
             Value::Int(i) => EqKey::Int(*i),
+            Value::Long(i) => EqKey::Long(*i),
             // `0.0 == -0.0`, and every NaN equals every NaN here
             Value::Double(d) if d.is_nan() => EqKey::Double(f64::NAN.to_bits()),
             Value::Double(d) => EqKey::Double(if *d == 0.0 { 0 } else { d.to_bits() }),
             Value::String(s) => EqKey::String(s),
+            Value::Char(c) => EqKey::Char(*c),
             _ => return None,
         })
     }
-}
-
-/// Whether a value is a number (`MathFunctions.IsNumber`).
-pub(crate) fn is_number(value: &Value) -> bool {
-    matches!(value, Value::Int(_) | Value::BigInt(_) | Value::Double(_) | Value::Float(_) | Value::Decimal(_))
 }
 
 /// Culture-aware string comparison of the invariant culture, approximated:
@@ -315,6 +282,7 @@ fn exact(value: &Value) -> Option<(BigInt, BigInt)> {
     use num_traits::One;
     match value {
         Value::Int(i) => Some((BigInt::from(*i), BigInt::one())),
+        Value::Long(i) => Some((BigInt::from(*i), BigInt::one())),
         Value::BigInt(b) => Some(((**b).clone(), BigInt::one())),
         Value::Decimal(d) => {
             let mantissa = BigInt::from(d.mantissa());
@@ -390,7 +358,7 @@ pub(crate) fn sort_compare(a: &Value, b: &Value) -> std::result::Result<Ordering
         }
         _ => {}
     }
-    if is_number(a) && is_number(b) {
+    if a.is_number() && b.is_number() {
         let (oa, ob) = (float_order(a), float_order(b));
         if oa != 0 || ob != 0 {
             return Ok(oa.cmp(&ob));
@@ -407,6 +375,8 @@ pub(crate) fn sort_compare(a: &Value, b: &Value) -> std::result::Result<Ordering
         (Value::Bool(x), Value::Bool(y)) => x.cmp(y),
         (Value::DateTime(x), Value::DateTime(y)) => x.cmp(y),
         (Value::TimeSpan(x), Value::TimeSpan(y)) => x.ticks.cmp(&y.ticks),
+        (Value::Char(x), Value::Char(y)) => x.cmp(y),
+        (Value::DateEnum(x), Value::DateEnum(y)) => x.cmp(y),
         _ => return Err("Failed to compare two elements in the array.".to_string()),
     })
 }
@@ -422,11 +392,14 @@ pub(crate) fn sort_compare(a: &Value, b: &Value) -> std::result::Result<Ordering
 /// non-null keys are of different kinds or of a kind that does not compare.
 pub(crate) fn sortable(keys: &[Value]) -> bool {
     let class = |v: &Value| match v {
-        v if is_number(v) => 1u8,
+        v if v.is_number() => 1u8,
         Value::String(_) => 2,
         Value::Bool(_) => 3,
         Value::DateTime(_) => 4,
         Value::TimeSpan(_) => 5,
+        Value::Char(_) => 6,
+        Value::DateEnum(DateEnum::DayOfWeek(_)) => 7,
+        Value::DateEnum(DateEnum::Kind(_)) => 8,
         _ => 0,
     };
     let mut non_null = keys.iter().filter(|v| !v.is_null());
@@ -443,12 +416,13 @@ pub(crate) fn sortable(keys: &[Value]) -> bool {
 pub(crate) fn dotnet_type_name(value: &Value) -> &'static str {
     match value {
         Value::Int(i) if is_i32(*i) => "Int32",
-        Value::Int(_) => "Int64",
+        Value::Int(_) | Value::Long(_) => "Int64",
         Value::BigInt(_) => "BigInteger",
         Value::Double(_) => "Double",
         Value::Float(_) => "Single",
         Value::Decimal(_) => "Decimal",
         Value::String(_) => "String",
+        Value::Char(_) => "Char",
         Value::Bool(_) => "Boolean",
         Value::DateTime(_) => "DateTime",
         Value::TimeSpan(_) => "TimeSpan",

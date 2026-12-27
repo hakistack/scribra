@@ -24,11 +24,7 @@ The numbers below come from the automated report
   visualizer fixtures.
 - 118/118 builtin documentation examples (`site/docs/builtins/*.md`) pass
   (examples using `math.uuid` and `math.random` are excluded).
-- 20777/20971 differential cases produce output identical to Scriban 7.7.0.
-  The remaining 194 cases are documented intentional divergences
-  (`tests/differential/known-divergences.toml`, ADR 0007): type names (`int`
-  vs `long` for `-2147483648`), characters modeled as one-character strings,
-  key/value pairs modeled as objects, and the listing of date enum members.
+- 21006/21006 differential cases produce output identical to Scriban 7.7.0.
 - The Liquid frontend is **not implemented**.
 
 No other compatibility claim is made.
@@ -223,14 +219,17 @@ variants are reference counted:
 | `Null`, `Empty` | `null` and the special `empty`/`blank` object. |
 | `Bool(bool)` | Booleans. |
 | `Int(i64)` | Integers. Reports `int` when the value fits in 32 bits, `long` otherwise, mirroring the reference engine's two .NET types. |
+| `Long(i32)` | A `long` whose value fits in an `int` (`-2147483648`, `string.to_long`, `ticks`). Operator results go back to `Int`. |
 | `BigInt(Arc<BigInt>)` | Integers that do not fit in `i64`. Results are demoted back to `Int` when they fit. |
 | `Double(f64)`, `Float(f32)`, `Decimal(rust_decimal::Decimal)` | Floating point (`1.5`, `1.5f`) and decimal (`1.5m`) numbers. |
 | `String(Arc<str>)` | Immutable strings; cloning a string value is an `Arc` clone. |
+| `Char(char)` | A character of an enumerated string. Operators treat it as a string. |
 | `Array(Array)` | `Arc<RwLock<..>>` list with reference semantics (`b = a; b[0] = 5` mutates `a`). An array can carry extra named members and can be flagged as a lazy "iterator" (the reference `ScriptRange`). |
-| `Object(Object)` | `Arc<RwLock<..>>` insertion-ordered `IndexMap<Arc<str>, Slot>` with per-member read-only flags (the reference `ScriptObject`). |
+| `Object(Object)` | `Arc<RwLock<..>>` insertion-ordered `IndexMap<Arc<str>, Slot>` with per-member read-only flags (the reference `ScriptObject`). A flag marks the read-only `{key, value}` pair of an enumerated object. |
 | `Range(Range)` | Lazy integer range `{ start, end, inclusive }` produced by `..` / `..<`; counts down when `start > end`. |
 | `Function(Function)` | Script function, builtin/host function, or the `wrap` block (`$$`). |
 | `DateTime`, `TimeSpan` | .NET-like date (no time zone, ADR 0012) and duration. |
+| `DateEnum(DateEnum)` | The `day_of_week` or `kind` of a date: a named number. |
 
 Collections use one `RwLock` each so every `Value` is `Send + Sync`; the lock
 is never held while user code runs, so evaluation cannot deadlock on a

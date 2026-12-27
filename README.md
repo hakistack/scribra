@@ -280,10 +280,10 @@ behavioral reference, and every number below comes from an automated run.
 |---|---:|
 | Upstream test fixtures (supported categories) | **149 / 149** |
 | Builtin documentation examples | **118 / 118** |
-| Differential cases with byte-identical output | **20,777 / 20,971** (99.07%) |
+| Differential cases with byte-identical output | **21,006 / 21,006** (100%) |
 
-The remaining differential cases are
-[documented divergences](https://github.com/hakistack/scribra/blob/main/docs/compatibility-matrix.md). The Liquid fixtures
+The [compatibility matrix](https://github.com/hakistack/scribra/blob/main/docs/compatibility-matrix.md)
+lists the behavior outside these cases that differs on purpose. The Liquid fixtures
 (18) and the .NET AST-visualizer fixtures (2) are not run. The details are
 in the [compatibility report](https://github.com/hakistack/scribra/blob/main/docs/compatibility-report.md).
 

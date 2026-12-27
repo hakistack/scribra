@@ -29,7 +29,7 @@ use crate::convert;
 use crate::error::{Result, RuntimeError};
 use crate::function::{Args, Function, FunctionKind, ParamKind, Signature, VarParams, literal_to_value};
 use crate::ops;
-use crate::time::{DateTime, TimeSpan};
+use crate::time::{DateEnum, DateKind, DateTime, TimeSpan};
 use crate::value::{Array, Object, Range, Value};
 
 /// The stack of pending pipe sources (`a | f | g`). Almost never more than
@@ -131,17 +131,21 @@ fn clr_type_name(value: &Value) -> &'static str {
                 "System.Int64"
             }
         }
+        Value::Long(_) => "System.Int64",
         Value::BigInt(_) => "System.Numerics.BigInteger",
         Value::Double(_) => "System.Double",
         Value::Float(_) => "System.Single",
         Value::Decimal(_) => "System.Decimal",
         Value::String(_) => "System.String",
+        Value::Char(_) => "System.Char",
         Value::Array(_) => "Scriban.Runtime.ScriptArray",
+        Value::Object(o) if o.is_pair() => "System.Collections.Generic.KeyValuePair`2[System.String,System.Object]",
         Value::Object(_) => "Scriban.Runtime.ScriptObject",
         Value::Range(_) => "Scriban.Runtime.ScriptRange",
         Value::Function(_) => "Scriban.Syntax.ScriptFunction",
         Value::DateTime(_) => "System.DateTime",
         Value::TimeSpan(_) => "System.TimeSpan",
+        Value::DateEnum(e) => e.clr_type_name(),
     }
 }
 
@@ -178,17 +182,46 @@ impl Context<'_> {
     /// Calls a function value with positional arguments (used by builtins
     /// such as `array.each` and by the host).
     pub fn call_function(&mut self, function: &Function, args: Vec<Value>, span: Span) -> Result<Value> {
-        let (_, mut spans) = self.take_arg_buffers(args.len());
-        spans.resize(args.len(), span);
-        self.call_with_values(Caller::Host(span), function, args, spans, None, span)
+        self.call_with_arguments(function, args, span)
     }
 
     /// Calls a function value with a single positional argument, reusing the
     /// render's argument buffers (zero vector allocations).
     pub fn call_function_1(&mut self, function: &Function, arg: Value, span: Span) -> Result<Value> {
-        let (mut values, mut spans) = self.take_arg_buffers(1);
-        values.push(arg);
-        spans.push(span);
+        self.call_with_arguments(function, [arg], span)
+    }
+
+    /// Converts `value` to the type of the first parameter of `function`, as
+    /// calling it does.
+    pub fn convert_first_argument(&mut self, function: &Function, value: Value, span: Span) -> Result<Value> {
+        self.convert_arg(span, value, function.param_kind(0))
+    }
+
+    /// Calls `function` with positional arguments, converted to the types of
+    /// its parameters; missing optional ones take their defaults.
+    fn call_with_arguments(
+        &mut self,
+        function: &Function,
+        args: impl IntoIterator<Item = Value, IntoIter: ExactSizeIterator>,
+        span: Span,
+    ) -> Result<Value> {
+        let args = args.into_iter();
+        let (mut values, mut spans) = self.take_arg_buffers(args.len());
+        let (param_count, var_params) = (function.param_count(), function.var_params());
+        let mut mask = 0u32;
+        for (index, arg) in args.enumerate() {
+            if !function.is_script() && var_params == VarParams::None && index >= param_count {
+                return Err(surplus_argument(span, param_count));
+            }
+            let converted = self.convert_arg(span, arg, function.param_kind(index))?;
+            self.set_argument(function, &mut values, &mut mask, index, converted, param_count);
+        }
+        if var_params != VarParams::Direct && param_count > 0 {
+            let start = values.len();
+            self.fill_optional(function, &mut values, &mut mask, start, param_count - 1);
+        }
+        check_required(function, mask, span, || self.source.slice(span).to_string())?;
+        spans.resize(values.len(), span);
         self.call_with_values(Caller::Host(span), function, values, spans, None, span)
     }
 
@@ -346,10 +379,11 @@ impl Context<'_> {
                     return Ok(Value::Null);
                 };
                 let value = self.get_path(target, Mode { level: 0, alias: false }, &mut Pipe::new())?;
-                let Value::Object(object) = value else {
+                let Some(object) = value.as_object().filter(|o| !o.is_pair()).cloned() else {
                     let name = match &value {
                         Value::Null => "null",
                         Value::Array(_) => "ScriptArray",
+                        Value::Object(_) => "KeyValuePair`2",
                         other => short_clr_name(other),
                     };
                     if let Value::Array(_) = value {
@@ -373,7 +407,7 @@ impl Context<'_> {
                 let value = self.eval(expr, false)?;
                 match value {
                     Value::Null => Ok(Value::Null),
-                    Value::Object(o) => {
+                    Value::Object(o) if !o.is_pair() => {
                         self.current_global().import(&o);
                         Ok(Value::Null)
                     }
@@ -490,7 +524,7 @@ impl Context<'_> {
             Value::Array(a) => LoopSource::Array(a.clone()),
             Value::Range(r) => LoopSource::Range(r.clone()),
             Value::String(s) => LoopSource::Chars(s.chars().collect()),
-            Value::Object(o) => LoopSource::Object(o.clone()),
+            Value::Object(o) if !o.is_pair() => LoopSource::Object(o.clone()),
             Value::Empty => LoopSource::Chars(Vec::new()),
             other => {
                 return Err(RuntimeError::new(
@@ -1359,7 +1393,9 @@ impl Context<'_> {
             Value::TimeSpan(t) => timespan_member(*t, name),
             Value::Bool(_)
             | Value::Int(_)
+            | Value::Long(_)
             | Value::BigInt(_)
+            | Value::Char(_)
             | Value::Double(_)
             | Value::Float(_)
             | Value::Decimal(_) => {
@@ -1376,6 +1412,8 @@ impl Context<'_> {
                 }
                 Some(Value::Null)
             }
+            // the field that holds the number of a .NET enum
+            Value::DateEnum(e) => (name == "value__").then(|| Value::from(e.number())),
             Value::Null | Value::Empty | Value::Function(_) => None,
         })
     }
@@ -1420,7 +1458,9 @@ impl Context<'_> {
             Value::String(_) => false,
             Value::Bool(_)
             | Value::Int(_)
+            | Value::Long(_)
             | Value::BigInt(_)
+            | Value::Char(_)
             | Value::Double(_)
             | Value::Float(_)
             | Value::Decimal(_) => false,
@@ -1530,7 +1570,10 @@ impl Context<'_> {
                     if s.is_ascii() { s.as_bytes().get(idx).map(|&b| u16::from(b)) } else { s.encode_utf16().nth(idx) };
                 match unit {
                     Some(unit) => Ok(Value::from(String::from_utf16_lossy(&[unit]))),
-                    None => Err(RuntimeError::new(i.index.span, "Index was outside the bounds of the array.")),
+                    None => Err(RuntimeError::new(
+                        i.target.span,
+                        "Unexpected exception while accessing target expression: Index was outside the bounds of the array.",
+                    )),
                 }
             }
             _ => Ok(Value::Null),
@@ -1563,7 +1606,9 @@ impl Context<'_> {
                     }
                     Value::Bool(_)
                     | Value::Int(_)
+                    | Value::Long(_)
                     | Value::BigInt(_)
+                    | Value::Char(_)
                     | Value::Double(_)
                     | Value::Float(_)
                     | Value::Decimal(_) => {
@@ -1679,7 +1724,10 @@ impl Context<'_> {
                 let items = match &value {
                     Value::Array(a) => Some(a.to_vec()),
                     Value::Range(r) => Some(self.materialize_range(argument.span, r)?),
-                    Value::String(s) => Some(s.chars().map(|c| Value::from(c.to_string())).collect()),
+                    Value::String(s) => Some(s.chars().map(Value::Char).collect()),
+                    Value::Object(o) if !o.is_pair() => {
+                        Some(o.entries().into_iter().map(|(key, value)| self.new_pair(key, value)).collect())
+                    }
                     _ => None,
                 };
                 if let Some(items) = items {
@@ -1715,20 +1763,8 @@ impl Context<'_> {
             let start = values.len();
             self.fill_optional(function, &mut values, &mut mask, start, param_count - 1);
         }
-        let required = function.required_count();
-        let required_mask = 1u32.wrapping_shl(required as u32).wrapping_sub(1);
-        let masked = mask & required_mask;
+        check_required(function, mask, caller.span(), || caller.display())?;
         let after = Span::new(caller.span().end, caller.span().end);
-        if masked != required_mask {
-            let count = masked.count_ones();
-            return Err(RuntimeError::new(
-                after,
-                format!(
-                    "Invalid number of arguments `{count}` passed to `{}` while expecting `{required}` arguments",
-                    caller.display()
-                ),
-            ));
-        }
         if var_params == VarParams::None && values.len() > param_count {
             let span = if !values.is_empty() && values.len() <= all_len {
                 all().nth(values.len() - 1).map_or(after, |e| e.span)
@@ -1922,6 +1958,7 @@ impl Context<'_> {
                 Value::Null => Value::Double(0.0),
                 Value::Bool(_)
                 | Value::Int(_)
+                | Value::Long(_)
                 | Value::BigInt(_)
                 | Value::Double(_)
                 | Value::Float(_)
@@ -1938,10 +1975,8 @@ impl Context<'_> {
                     let items = self.materialize_range(span, &r)?;
                     Value::Array(self.new_array(items))
                 }
-                Value::String(s) => {
-                    Value::Array(self.new_array(s.chars().map(|c| Value::from(c.to_string())).collect()))
-                }
-                Value::Object(o) => {
+                Value::String(s) => Value::Array(self.new_array(s.chars().map(Value::Char).collect())),
+                Value::Object(o) if !o.is_pair() => {
                     let pairs = o.entries().into_iter().map(|(key, value)| self.new_pair(key, value)).collect();
                     Value::Array(self.new_array(pairs))
                 }
@@ -1953,12 +1988,15 @@ impl Context<'_> {
                     ));
                 }
             },
+            // a `{key, value}` pair is neither a sequence nor a dictionary
             ParamKind::Enumerable => match value {
-                Value::Null | Value::Array(_) | Value::Range(_) | Value::String(_) | Value::Object(_) => value,
+                Value::Null | Value::Array(_) | Value::Range(_) | Value::String(_) => value,
+                Value::Object(ref o) if !o.is_pair() => value,
                 other => return Err(unable(&other, "IEnumerable")),
             },
             ParamKind::Dictionary => match value {
-                Value::Null | Value::Object(_) => value,
+                Value::Null => value,
+                Value::Object(ref o) if !o.is_pair() => value,
                 other => return Err(unable(&other, "IDictionary<string, Object>")),
             },
             ParamKind::Object => match value {
@@ -2158,6 +2196,7 @@ pub fn builtin_member_names(value: &Value) -> &'static [&'static str] {
             "total_minutes",
             "total_seconds",
         ],
+        Value::DateEnum(_) => &["value__"],
         _ => &[],
     }
 }
@@ -2173,11 +2212,13 @@ pub fn datetime_member(d: DateTime, name: &str) -> Option<Value> {
         "second" => Value::from(d.second()),
         "millisecond" => Value::from(d.millisecond()),
         "day_of_year" => Value::from(d.day_of_year()),
-        "day_of_week" => Value::from(d.day_of_week()),
-        "kind" => Value::from(if d == DateTime::MIN { "Unspecified" } else { "Local" }),
+        "day_of_week" => Value::DateEnum(DateEnum::DayOfWeek(d.weekday())),
+        "kind" => {
+            Value::DateEnum(DateEnum::Kind(if d == DateTime::MIN { DateKind::Unspecified } else { DateKind::Local }))
+        }
         "microsecond" => Value::from((d.ticks() / 10) % 1000),
         "nanosecond" => Value::from((d.ticks() % 10) * 100),
-        "ticks" => Value::from(d.ticks()),
+        "ticks" => Value::long(d.ticks()),
         "date" => Value::DateTime(d.date()),
         "time_of_day" => Value::TimeSpan(d.time_of_day()),
         _ => return None,
@@ -2196,7 +2237,7 @@ pub fn timespan_member(t: TimeSpan, name: &str) -> Option<Value> {
         "nanoseconds" => Value::from((t.ticks % 10) * 100),
         "total_microseconds" => Value::Double(t.ticks as f64 / 10.0),
         "total_nanoseconds" => Value::Double(t.ticks as f64 * 100.0),
-        "ticks" => Value::from(t.ticks),
+        "ticks" => Value::long(t.ticks),
         "total_days" => Value::Double(t.total_days()),
         "total_hours" => Value::Double(t.total_hours()),
         "total_minutes" => Value::Double(t.total_minutes()),
@@ -2247,6 +2288,25 @@ fn is_positional(argument: &Expr) -> bool {
 /// An argument whose items are passed one by one (`^args`).
 fn is_expanded(argument: &Expr) -> bool {
     matches!(&argument.kind, ExprKind::Unary(u) if u.op == UnaryOp::ParametersExpand)
+}
+
+/// Checks that every required parameter got an argument (`mask`: one bit per
+/// parameter). `call` is the text of the call, at `span`.
+fn check_required(function: &Function, mask: u32, span: Span, call: impl Fn() -> String) -> Result<()> {
+    let required = function.required_count();
+    let required_mask = 1u32.wrapping_shl(required as u32).wrapping_sub(1);
+    let masked = mask & required_mask;
+    if masked == required_mask {
+        return Ok(());
+    }
+    Err(RuntimeError::new(
+        Span::new(span.end, span.end),
+        format!(
+            "Invalid number of arguments `{}` passed to `{}` while expecting `{required}` arguments",
+            masked.count_ones(),
+            call()
+        ),
+    ))
 }
 
 fn check_non_null(function: &Function, signature: &Signature, values: &[Value], span: Span) -> Result<()> {
@@ -2310,7 +2370,7 @@ impl LoopSource {
         match self {
             LoopSource::Array(a) => a.get(index),
             LoopSource::Range(r) => r.get(index),
-            LoopSource::Chars(c) => c.get(index).map(|c| Value::from(c.to_string())),
+            LoopSource::Chars(c) => c.get(index).copied().map(Value::Char),
             LoopSource::Object(o) => o.entry_at(index).map(|(key, value)| pair_value(ctx, key, value)),
         }
     }

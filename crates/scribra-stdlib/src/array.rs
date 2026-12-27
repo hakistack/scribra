@@ -4,11 +4,12 @@
 //! return eagerly built arrays flagged as iterators (typed `range` /
 //! `iterator`); callbacks run in order while building the result.
 
+use scribra_runtime::ops::values_equal;
 use scribra_runtime::{Args, Context, Function, Object, ParamKind, Result, RuntimeError, Span, Value};
 
 use crate::util::{
-    EqKey, Ns, array, count_items, display, dotnet_equals, enumerate, fail, int_arg, iterator, opt, opt_str, req,
-    sort_compare, sortable,
+    EqKey, Ns, array, count_items, display, enumerate, fail, int_arg, iterator, opt, opt_str, req, sort_compare,
+    sortable,
 };
 
 use ParamKind::{Any, Enumerable, Int, List, OptionalString as Str};
@@ -77,6 +78,26 @@ fn step(ctx: &mut Context<'_>, span: Span) -> Result<()> {
     ctx.step_loop_internal(span, 1)
 }
 
+/// Whether `array.contains` finds `item` at `element`: an enum also matches
+/// its name, its number as text, or any integer with its low 32 bits.
+fn is_item(element: &Value, item: &Value) -> bool {
+    let Value::DateEnum(e) = element else { return values_equal(element, item) };
+    let number = match item {
+        Value::String(text) => {
+            // names separated by commas combine their bits (`Enum.Parse`)
+            let text = text.trim();
+            let part = |name: &str| e.names().iter().position(|n| *n == name.trim()).map(|n| n as i32);
+            text.parse().ok().or_else(|| text.split(',').try_fold(0, |bits, name| Some(bits | part(name)?)))
+        }
+        Value::Int(i) => Some(*i as i32),
+        Value::Bool(_) | Value::Long(_) | Value::Char(_) | Value::DateEnum(_) => {
+            scribra_runtime::convert::to_int(Span::default(), item).ok()
+        }
+        _ => None,
+    };
+    number == Some(e.number())
+}
+
 fn format_i64_slice(value: i64, buf: &mut [u8; 20]) -> &str {
     let mut n = value.unsigned_abs();
     let mut start = buf.len();
@@ -101,6 +122,7 @@ fn sort(ctx: &mut Context<'_>, args: &mut Args) -> Result<Value> {
     let span = args.span();
     let mut values = match &list {
         Value::Null => return Ok(iterator(ctx, Vec::new())),
+        Value::Object(o) if o.is_pair() => return Ok(array(ctx, vec![list])),
         Value::Array(_) | Value::Range(_) | Value::String(_) | Value::Object(_) => enumerate(ctx, span, &list)?,
         other => return Ok(array(ctx, vec![other.clone()])),
     };
@@ -243,6 +265,8 @@ pub(crate) fn namespace() -> Object {
         let span = args.span();
         let mut out = Vec::new();
         for item in list {
+            // a kept item is the converted argument, as the callback saw it
+            let item = ctx.convert_first_argument(&function, item, span)?;
             let keep = ctx.call_function_1(&function, item.clone(), span)?;
             if scribra_runtime::convert::to_bool(&keep) {
                 out.push(item);
@@ -446,6 +470,7 @@ pub(crate) fn namespace() -> Object {
                     }
                 }
             }
+            Value::Object(pair) if pair.is_pair() => out.extend(member(ctx, &list, name, span)?),
             Value::Range(_) | Value::String(_) | Value::Object(_) => {
                 let items = enumerate(ctx, span, &list)?;
                 out.reserve(items.len());
@@ -534,7 +559,7 @@ pub(crate) fn namespace() -> Object {
                 .iter()
                 .map(|item| match EqKey::of(item) {
                     Some(key) => seen.insert(key),
-                    None if others.iter().any(|v| dotnet_equals(v, item)) => false,
+                    None if others.iter().any(|v| values_equal(v, item)) => false,
                     None => {
                         others.push(item);
                         true
@@ -551,12 +576,12 @@ pub(crate) fn namespace() -> Object {
         }
         let item = args.get(1);
         Ok(Value::Bool(match args.get(0) {
-            // read in place: `dotnet_equals` runs no template code
+            // read in place: `is_item` runs no template code
             Value::Array(a) => {
                 count_items(ctx, args.span(), a.len())?;
-                a.with_items(|values| values.iter().any(|v| dotnet_equals(v, item)))
+                a.with_items(|values| values.iter().any(|v| is_item(v, item)))
             }
-            _ => items(ctx, args, 0)?.iter().any(|v| dotnet_equals(v, item)),
+            _ => items(ctx, args, 0)?.iter().any(|v| is_item(v, item)),
         }))
     });
     ns.finish()

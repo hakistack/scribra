@@ -61,7 +61,7 @@ Cases come from two places:
   An unlisted mismatch fails the run. A listed case that now matches also
   fails the run ("known divergences now match; remove them").
 - `tests/compatibility/known-failures.toml` applies the same rule to
-  upstream fixtures (`tests/tests/compatibility.rs`). It is currently empty.
+  upstream fixtures (`tests/tests/compatibility.rs`). It is also empty.
 
 **Vendored upstream fixtures.** `tests/compatibility/upstream` contains:
 - `TestFiles/` (Scriban's `src/Scriban.Tests/TestFiles`);
@@ -78,15 +78,10 @@ Positive. The current verified numbers, from `docs/compatibility-report.md`:
 - **149/149** supported upstream fixtures pass. The 18 Liquid fixtures
   (`500-liquid`, a frontend not yet implemented) and 2 AST-visualizer
   fixtures (`600-ast`) are not run.
-- **117/117** builtin documentation examples pass. Examples using
+- **118/118** builtin documentation examples pass. Examples using
   `math.uuid` / `math.random` are excluded because their output is random.
-- **20,722/20,916** differential cases are byte-identical (99.07%). The
-  remaining **194** are all listed with reasons in
-  `known-divergences.toml`:
-  - 92 long-typed literal;
-  - 97 char model;
-  - 3 key/value pairs;
-  - 1 date enum members.
+- **21,006/21,006** differential cases are byte-identical.
+  `known-divergences.toml` is empty.
 
 Other positives:
 - CI needs no .NET, and results are reproducible from the recorded file.

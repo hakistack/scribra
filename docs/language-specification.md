@@ -7,10 +7,9 @@ wins and this document is a bug. Evaluation rules (numeric promotion,
 conversions, formatting) are in [runtime-semantics.md](runtime-semantics.md).
 
 Compatibility is measured, not assumed: 149/149 supported upstream fixtures,
-118/118 builtin documentation examples and 20777/20971 differential cases
-match Scriban 7.7.0, with the 194 remaining cases documented as intentional
-divergences (see [compatibility-report.md](compatibility-report.md) and ADR
-0007).
+118/118 builtin documentation examples and 21006/21006 differential cases
+match Scriban 7.7.0 (see
+[compatibility-report.md](compatibility-report.md)).
 
 **Not implemented:** the Liquid frontend (Scriban's `Template.ParseLiquid`,
 Liquid tags and the Liquid-only operators `contains`, `startsWith`,
@@ -283,7 +282,7 @@ call.
   emptiness (`[].empty?` is `true`).
 - Date values expose `year`, `month`, `day`, `hour`, `minute`, `second`,
   `millisecond`, `day_of_year`, `day_of_week`, `date`, `time_of_day`,
-  `ticks`, ...; time spans expose `days`, `hours`, ..., `total_days`,
+  `ticks`, ... (`day_of_week` prints `Thursday` and equals `4`); time spans expose `days`, `hours`, ..., `total_days`,
   `total_hours`, ..., `ticks` (`d.year`, `ts.total_days`).
 
 What happens on a missing member, an out-of-range index or a null target is
@@ -340,8 +339,8 @@ outputs `6`.
 {{ tablerow item in items cols:3 }}{{ item }}{{ end }}
 ```
 
-- `for` iterates arrays, ranges, strings (one-character strings), objects
-  (objects `{key, value}` per member) and `empty`; `null` iterates nothing;
+- `for` iterates arrays, ranges, strings (by character), objects
+  (read-only pairs `{key, value}`) and `empty`; `null` iterates nothing;
   other values are an error (`Unexpected type ... for iterator`).
 - `tablerow` emits `<tr class="rowN">` / `<td class="colN">` markup, closing
   each row with the configured newline (`Options::newline`).

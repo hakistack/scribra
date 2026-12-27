@@ -305,6 +305,8 @@ impl<'de> de::Deserializer<'de> for ValueDeserializer {
             Value::Null | Value::Empty => visitor.visit_unit(),
             Value::Bool(b) => visitor.visit_bool(b),
             Value::Int(i) => visitor.visit_i64(i),
+            Value::Long(i) => visitor.visit_i32(i),
+            Value::DateEnum(e) => visitor.visit_i32(e.number()),
             Value::BigInt(b) => visitor.visit_string(b.to_string()),
             Value::Double(d) => visitor.visit_f64(d),
             Value::Float(f) => visitor.visit_f32(f),
@@ -313,6 +315,7 @@ impl<'de> de::Deserializer<'de> for ValueDeserializer {
                 Err(_) => visitor.visit_string(d.to_string()),
             },
             Value::String(s) => visitor.visit_string(s.to_string()),
+            Value::Char(c) => visitor.visit_char(c),
             v @ (Value::Array(_) | Value::Range(_)) => {
                 visitor.visit_seq(SeqDeserializer(scribra_runtime::iter::list_values(&v)))
             }

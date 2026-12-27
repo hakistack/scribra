@@ -108,9 +108,12 @@ pub fn to_long(span: Span, value: &Value) -> Result<i64> {
 
 fn to_long_inner(value: &Value) -> Option<i64> {
     match value {
-        Value::Null | Value::Empty => Some(0),
+        Value::Null => Some(0),
         Value::Bool(b) => Some(i64::from(*b)),
         Value::Int(i) => Some(*i),
+        Value::Long(i) => Some(i64::from(*i)),
+        Value::Char(c) => Some(i64::from(u32::from(*c))),
+        Value::DateEnum(e) => Some(i64::from(e.number())),
         Value::BigInt(b) => b.to_i64(),
         Value::Double(d) => f64_to_i64(*d),
         Value::Float(f) => f64_to_i64(f64::from(*f)),
@@ -136,6 +139,7 @@ pub fn to_double_opt(value: &Value) -> Option<f64> {
         Value::Null | Value::Empty => Some(0.0),
         Value::Bool(b) => Some(if *b { 1.0 } else { 0.0 }),
         Value::Int(i) => Some(*i as f64),
+        Value::Long(i) => Some(f64::from(*i)),
         Value::BigInt(b) => Some(bigint_to_f64(b)),
         Value::Double(d) => Some(*d),
         Value::Float(f) => Some(f64::from(*f)),
@@ -151,6 +155,7 @@ pub fn to_decimal_opt(value: &Value) -> Option<Decimal> {
         Value::Null | Value::Empty => Some(Decimal::ZERO),
         Value::Bool(b) => Some(if *b { Decimal::ONE } else { Decimal::ZERO }),
         Value::Int(i) => Some(Decimal::from(*i)),
+        Value::Long(i) => Some(Decimal::from(*i)),
         Value::BigInt(b) => b.to_i128().and_then(Decimal::from_i128),
         Value::Double(d) => Decimal::from_f64(*d),
         Value::Float(f) => Decimal::from_f32(*f),
@@ -166,6 +171,7 @@ pub fn to_bigint_opt(value: &Value) -> Option<BigInt> {
         Value::Null | Value::Empty => Some(BigInt::zero()),
         Value::Bool(b) => Some(BigInt::from(u8::from(*b))),
         Value::Int(i) => Some(BigInt::from(*i)),
+        Value::Long(i) => Some(BigInt::from(*i)),
         Value::BigInt(b) => Some((**b).clone()),
         Value::Double(d) => BigInt::from_f64(d.trunc()),
         Value::Float(f) => BigInt::from_f32(f.trunc()),
@@ -183,11 +189,16 @@ pub fn is_empty(value: &Value) -> Value {
         Value::Array(a) => Value::Bool(a.is_empty()),
         Value::Range(r) => Value::Bool(r.is_empty()),
         Value::String(s) => Value::Bool(s.is_empty()),
-        Value::Bool(_) | Value::Int(_) | Value::BigInt(_) | Value::Double(_) | Value::Float(_) | Value::Decimal(_) => {
-            Value::Bool(false)
-        }
-        Value::Object(o) => Value::Bool(o.is_empty()),
-        Value::DateTime(_) | Value::TimeSpan(_) => Value::Bool(true),
+        Value::Bool(_)
+        | Value::Int(_)
+        | Value::Long(_)
+        | Value::BigInt(_)
+        | Value::Double(_)
+        | Value::Float(_)
+        | Value::Decimal(_)
+        | Value::Char(_) => Value::Bool(false),
+        Value::Object(o) => Value::Bool(o.is_pair() || o.is_empty()),
+        Value::DateTime(_) | Value::TimeSpan(_) | Value::DateEnum(_) => Value::Bool(true),
         Value::Function(_) => Value::Bool(false),
     }
 }

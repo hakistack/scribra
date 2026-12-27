@@ -10,7 +10,7 @@ automatically generated numbers, see [compatibility-report.md](compatibility-rep
 | **Verified compatible** | Implemented, and automated tests compare it with the reference engine: upstream fixtures, builtin documentation examples, or differential cases recorded from the .NET oracle. |
 | **Implemented** | Implemented and tested, but no test compares it with the reference engine yet. |
 | **Partial** | Some forms are implemented. The gaps are listed. |
-| **Intentionally divergent** | Differs on purpose. The reason is in the ADR named, and the cases are listed in `tests/differential/known-divergences.toml`. |
+| **Intentionally divergent** | Differs on purpose. The reason is in the ADR named. A differential case that differs must be listed in `tests/differential/known-divergences.toml`; none does today. |
 | **Scribra extension** | Has no Scriban counterpart. |
 | **Not implemented** | Planned for a later phase (see [implementation-roadmap.md](implementation-roadmap.md)). |
 
@@ -56,7 +56,8 @@ Every row marked Verified is backed by tests that run in CI.
 | Object and array initializers | Verified compatible | F, X |
 | Scientific mode (`Language::Scientific`) | Verified compatible | F (`121-array-binary(scientific)`) |
 | Runtime error messages and locations | Verified compatible | F, X. One difference: when named arguments are out of order, an invalid culture is reported at the culture argument; Scriban points at the argument in that position |
-| Integer type names in messages (`-2147483648` is `long` in Scriban) | Intentionally divergent | ADR 0007; 92 listed X cases |
+| Integer type names in messages (`-2147483648` is `long`) | Verified compatible | X (ADR 0007) |
+| Strings enumerated as characters | Verified compatible | X (ADR 0007). Characters outside the Basic Multilingual Plane (emoji) are one item, where .NET gives two halves: intentionally divergent |
 
 ## Language: statements
 
@@ -82,12 +83,12 @@ Every row marked Verified is backed by tests that run in CI.
 | Namespace | Status | Evidence | Notes |
 |---|---|---|---|
 | `array` | Verified compatible | F, D (23/23), X | |
-| `date` | Verified compatible | F, D (8/8), X | Dates are local times in a UTC zone (ADR 0013). The oracle runs with `TZ=UTC`. Members such as `day_of_week` print as numbers, not .NET enum names: intentionally divergent, 1 listed X case. |
+| `date` | Verified compatible | F, D (8/8), X | Dates are local times in a UTC zone (ADR 0013). The oracle runs with `TZ=UTC`. |
 | `html` | Verified compatible | D (5/5), X | |
 | `math` | Verified compatible | F, D (11/11), X | `math.random` and `math.uuid` produce different random values by nature, and their examples are excluded. They use xorshift (ADR 0016). |
-| `object` | Verified compatible | D (13/13), X | Key/value pairs are objects, not `KeyValuePair`: intentionally divergent, 3 listed X cases (ADR 0007). `object.to_json` writes a BigInteger as a number, where .NET writes its properties: intentionally divergent, 1 listed X case. |
+| `object` | Verified compatible | D (13/13), X | `object.to_json` writes a BigInteger as an object of its .NET properties, as Scriban does (ADR 0007). |
 | `regex` | Partial | D (6/6), X | Uses the linear-time `regex` crate. .NET-only constructs (backreferences, lookaround, ...) are rejected with an error: intentionally divergent (ADR 0012). |
-| `string` | Verified compatible | D (47/47), X | `string.raw` returns its text; `auto_escape` still encodes it (ADR 0028). Strings enumerate as 1-char strings, not `char`: intentionally divergent, 97 listed X cases (ADR 0007). |
+| `string` | Verified compatible | D (47/47), X | `string.raw` returns its text; `auto_escape` still encodes it (ADR 0028). |
 | `timespan` | Verified compatible | D (5/5), X | |
 | Cultures (`culture` arguments) | Partial | X | Accepts the culture names .NET 10 installs and rejects the others. Has data for the invariant culture and five more; the rest format with the data of their language, or else invariant data (ADR 0013). |
 

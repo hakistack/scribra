@@ -101,9 +101,9 @@ Negative:
 oracle. Scriban converts to and prints the machine's local zone, and the
 oracle runs with `TZ=UTC` and the invariant process culture
 (`tests/src/differential.rs::run_oracle`, `tools/scriban-oracle`). Under
-those conditions, outputs match. One listed divergence remains
-(`builtin/object.values/8`, "date enum members"): `DayOfWeek` prints as a
-number and `Kind` as a string, not as .NET enum names.
+those conditions, outputs match. `day_of_week` and `kind` are
+`Value::DateEnum` and print their .NET names (ADR 0007, amendment of
+2026-12-27).
 
 Note: code comments in `datefmt.rs` (`'K'` arm) and `object.rs` (JSON date
 writer) refer to this decision as "ADR 0012". This ADR is the one they

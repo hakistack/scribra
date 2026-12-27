@@ -117,11 +117,14 @@ fn hash_value(value: &Value, h: &mut impl Hasher, budget: &mut usize) {
         Value::Null | Value::Empty => {}
         Value::Bool(b) => b.hash(h),
         Value::Int(i) => i.hash(h),
+        Value::Long(i) => i.hash(h),
         Value::BigInt(b) => b.hash(h),
         Value::Double(d) => d.to_bits().hash(h),
         Value::Float(f) => f.to_bits().hash(h),
         Value::Decimal(d) => d.hash(h),
         Value::String(s) => s.hash(h),
+        Value::Char(c) => c.hash(h),
+        Value::DateEnum(e) => e.hash(h),
         Value::Array(a) => {
             let items = a.to_vec();
             items.len().hash(h);
@@ -154,11 +157,14 @@ fn same_value(a: &Value, b: &Value, depth: u32) -> bool {
         (Value::Null, Value::Null) | (Value::Empty, Value::Empty) => true,
         (Value::Bool(x), Value::Bool(y)) => x == y,
         (Value::Int(x), Value::Int(y)) => x == y,
+        (Value::Long(x), Value::Long(y)) => x == y,
         (Value::BigInt(x), Value::BigInt(y)) => x == y,
         (Value::Double(x), Value::Double(y)) => x.to_bits() == y.to_bits(),
         (Value::Float(x), Value::Float(y)) => x.to_bits() == y.to_bits(),
         (Value::Decimal(x), Value::Decimal(y)) => x == y,
         (Value::String(x), Value::String(y)) => x == y,
+        (Value::Char(x), Value::Char(y)) => x == y,
+        (Value::DateEnum(x), Value::DateEnum(y)) => x == y,
         (Value::Array(x), Value::Array(y)) => {
             x.ptr_eq(y) || {
                 let (x, y) = (x.to_vec(), y.to_vec());

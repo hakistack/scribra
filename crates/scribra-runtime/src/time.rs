@@ -2,6 +2,71 @@
 
 use std::fmt;
 
+/// The `day_of_week` or `kind` of a date: .NET `DayOfWeek` and
+/// `DateTimeKind`, a named number.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum DateEnum {
+    /// The day of the week.
+    DayOfWeek(DayOfWeek),
+    /// How a date relates to a time zone.
+    Kind(DateKind),
+}
+
+/// A day of the week, numbered from `Sunday` (0) like .NET `DayOfWeek`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[expect(missing_docs)]
+pub enum DayOfWeek {
+    Sunday,
+    Monday,
+    Tuesday,
+    Wednesday,
+    Thursday,
+    Friday,
+    Saturday,
+}
+
+/// .NET `DateTimeKind`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum DateKind {
+    /// Neither local nor UTC: the default date.
+    Unspecified,
+    /// UTC.
+    Utc,
+    /// Local time: every other date.
+    Local,
+}
+
+impl DateEnum {
+    /// The number of the member.
+    pub fn number(self) -> i32 {
+        match self {
+            DateEnum::DayOfWeek(day) => day as i32,
+            DateEnum::Kind(kind) => kind as i32,
+        }
+    }
+
+    /// The name of the .NET type.
+    pub(crate) fn clr_type_name(self) -> &'static str {
+        match self {
+            DateEnum::DayOfWeek(_) => "System.DayOfWeek",
+            DateEnum::Kind(_) => "System.DateTimeKind",
+        }
+    }
+
+    /// The names of the members of its type, in number order.
+    pub fn names(self) -> &'static [&'static str] {
+        match self {
+            DateEnum::DayOfWeek(_) => &["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"],
+            DateEnum::Kind(_) => &["Unspecified", "Utc", "Local"],
+        }
+    }
+
+    /// The name of the member, as it prints.
+    pub fn name(self) -> &'static str {
+        self.names()[self.number() as usize]
+    }
+}
+
 /// Number of 100 ns ticks per unit.
 pub const TICKS_PER_MILLISECOND: i64 = 10_000;
 /// Ticks per second.
@@ -345,8 +410,15 @@ impl DateTime {
     }
     /// Day of week, `0` = Sunday (.NET `DayOfWeek`).
     pub fn day_of_week(self) -> u32 {
+        self.weekday() as u32
+    }
+
+    /// Day of the week.
+    pub fn weekday(self) -> DayOfWeek {
+        use DayOfWeek::*;
         // 0001-01-01 was a Monday.
-        ((self.ticks / TICKS_PER_DAY + 1) % 7) as u32
+        const DAYS: [DayOfWeek; 7] = [Monday, Tuesday, Wednesday, Thursday, Friday, Saturday, Sunday];
+        DAYS[(self.ticks / TICKS_PER_DAY % 7) as usize]
     }
 
     /// ISO 8601 text `yyyy-MM-ddTHH:mm:ss[.fffffff]`, with the fraction's

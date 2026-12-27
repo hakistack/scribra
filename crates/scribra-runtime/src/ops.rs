@@ -31,7 +31,7 @@ use scribra_syntax::ast::{BinaryOp, UnaryOp};
 use crate::context::Context;
 use crate::convert::{self, round_half_even};
 use crate::error::{Result, RuntimeError};
-use crate::value::{Range, Value};
+use crate::value::{Object, Range, Value};
 
 /// Maximum magnitude of a shift amount.
 pub const MAX_SHIFT: i64 = 64 * 1024;
@@ -93,6 +93,13 @@ pub fn binary(
         && let Some(result) = int_op(op, *l, *r)
     {
         return Ok(result);
+    }
+    let (mut left, mut right) = (left, right);
+    for operand in [&mut left, &mut right] {
+        // a character operand is a one-character string
+        if let Value::Char(c) = operand {
+            *operand = Value::from(&*c.encode_utf8(&mut [0; 4]));
+        }
     }
     if matches!(left, Value::String(_)) || matches!(right, Value::String(_)) {
         return string_op(ctx, span, op, left_span, left, right_span, right);
@@ -326,7 +333,7 @@ fn list_items(ctx: &mut Context<'_>, span: Span, kind: ListKind, value: &Value) 
         Value::Array(a) if kind == ListKind::Range || !a.is_iterator() => return Ok(Some(a.to_vec())),
         Value::Array(a) => a.to_vec(),
         Value::Range(r) => ctx.materialize_range(span, r)?,
-        Value::Object(o) if kind == ListKind::Array => {
+        Value::Object(o) if kind == ListKind::Array && !o.is_pair() => {
             o.entries().into_iter().map(|(key, value)| ctx.new_pair(key, value)).collect()
         }
         _ => return Ok(None),
@@ -599,6 +606,7 @@ pub fn values_equal(a: &Value, b: &Value) -> bool {
             // `int` and `long` are different .NET types.
             x == y && (i32::try_from(*x).is_ok() == i32::try_from(*y).is_ok())
         }
+        (Value::Long(x), Value::Long(y)) => x == y,
         (Value::BigInt(x), Value::BigInt(y)) => x == y,
         (Value::Double(x), Value::Double(y)) => x == y || (x.is_nan() && y.is_nan()),
         (Value::Float(x), Value::Float(y)) => x == y || (x.is_nan() && y.is_nan()),
@@ -607,7 +615,27 @@ pub fn values_equal(a: &Value, b: &Value) -> bool {
         (Value::DateTime(x), Value::DateTime(y)) => x == y,
         (Value::TimeSpan(x), Value::TimeSpan(y)) => x == y,
         (Value::Range(x), Value::Range(y)) => x == y,
+        (Value::Char(x), Value::Char(y)) => x == y,
+        (Value::DateEnum(x), Value::DateEnum(y)) => x == y,
+        (Value::Object(x), Value::Object(y)) if !x.ptr_eq(y) && x.is_pair() && y.is_pair() => {
+            pairs_equal(x.clone(), y.clone())
+        }
         _ => a.same_reference(b),
+    }
+}
+
+/// Whether two pairs have equal keys and values. The value of a pair can be
+/// another pair, as deep as a template nests them: a loop, not recursion.
+fn pairs_equal(mut x: Object, mut y: Object) -> bool {
+    loop {
+        let member = |o: &Object, name: &str| o.get(name).unwrap_or_default();
+        if !values_equal(&member(&x, "key"), &member(&y, "key")) {
+            return false;
+        }
+        match (member(&x, "value"), member(&y, "value")) {
+            (Value::Object(a), Value::Object(b)) if !a.ptr_eq(&b) && a.is_pair() && b.is_pair() => (x, y) = (a, b),
+            (a, b) => return values_equal(&a, &b),
+        }
     }
 }
 
@@ -706,6 +734,8 @@ fn rank(value: &Value) -> Option<Rank> {
                 Rank::Long
             }
         }
+        Value::DateEnum(_) => Rank::Int,
+        Value::Long(_) => Rank::Long,
         Value::BigInt(_) => Rank::BigInt,
         Value::Float(_) => Rank::Float,
         Value::Double(_) => Rank::Double,
@@ -868,10 +898,7 @@ fn binary_op_name(op: BinaryOp) -> &'static str {
 }
 
 fn primitive(value: &Value) -> bool {
-    matches!(
-        value,
-        Value::Bool(_) | Value::Int(_) | Value::BigInt(_) | Value::Double(_) | Value::Float(_) | Value::Decimal(_)
-    )
+    value.is_number() || matches!(value, Value::Bool(_))
 }
 
 fn to_decimal(span: Span, value: &Value) -> Result<Decimal> {
@@ -886,6 +913,8 @@ fn to_integer(span: Span, value: &Value, target: &str) -> Result<BigInt> {
         Value::Int(i) => Ok(BigInt::from(*i)),
         Value::BigInt(b) => Ok((**b).clone()),
         Value::Bool(b) => Ok(BigInt::from(u8::from(*b))),
+        Value::Long(i) => Ok(BigInt::from(*i)),
+        Value::DateEnum(e) if target == "int" => Ok(BigInt::from(e.number())),
         _ => Err(convert_error(span, value, target)),
     }
 }
@@ -1169,12 +1198,14 @@ pub fn unary(ctx: &mut Context<'_>, span: Span, op: UnaryOp, value: Value) -> Re
             Ok(match value {
                 Value::Int(i) => match i32::try_from(i) {
                     Ok(small) => Value::Int(i64::from(small.wrapping_neg())),
-                    Err(_) => Value::Int(i.wrapping_neg()),
+                    // the literal `-2147483648` is a `long` negated
+                    Err(_) => Value::long(i.wrapping_neg()),
                 },
+                Value::Long(i) => Value::long(-i64::from(i)),
                 Value::Double(d) => Value::Double(-d),
                 Value::Float(f) => Value::Float(-f),
                 Value::Decimal(d) => Value::Decimal(-d),
-                Value::BigInt(b) => Value::from_bigint(-(*b).clone()),
+                Value::BigInt(b) => Value::BigInt(Arc::new(-&*b)),
                 other => {
                     let shown = display_for_error(ctx, &other);
                     return Err(RuntimeError::new(
@@ -1229,6 +1260,7 @@ mod tests {
     fn same(a: &Value, b: &Value) -> bool {
         match (a, b) {
             (Value::Int(x), Value::Int(y)) => x == y,
+            (Value::Long(x), Value::Long(y)) => x == y,
             (Value::BigInt(x), Value::BigInt(y)) => x == y,
             (Value::Double(x), Value::Double(y)) => x.to_bits() == y.to_bits() || (x.is_nan() && y.is_nan()),
             (Value::Decimal(x), Value::Decimal(y)) => x == y,
@@ -1356,8 +1388,12 @@ mod tests {
         fn negation_is_exact_except_dotnet_minimum_wraparound(a in int()) {
             let result = unary(&mut ctx(), Span::default(), UnaryOp::Negate, Value::Int(a)).expect("negation");
             // C# negation is unchecked: `-int.MinValue` and `-long.MinValue`
-            // wrap to themselves.
-            let expected = if a == i64::from(i32::MIN) || a == i64::MIN { Value::Int(a) } else { exact(-BigInt::from(a)) };
+            // wrap to themselves. A `long` stays one, even when the result
+            // fits in an `int` (the literal `-2147483648`).
+            let expected = match i32::try_from(a) {
+                Ok(small) => Value::from(small.wrapping_neg()),
+                Err(_) => Value::long(a.wrapping_neg()),
+            };
             prop_assert!(same(&result, &expected), "-({a}) = {result:?}");
         }
 

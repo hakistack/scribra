@@ -22,7 +22,7 @@ use rust_decimal::Decimal;
 
 use crate::function::Function;
 use crate::host::{HostData, HostValue};
-use crate::time::{DateTime, TimeSpan};
+use crate::time::{DateEnum, DateTime, TimeSpan};
 
 /// A runtime value.
 #[derive(Clone, Default)]
@@ -36,10 +36,15 @@ pub enum Value {
     Bool(bool),
     /// A 64-bit integer. The reference engine distinguishes `int` (32-bit)
     /// from `long`; every arithmetic result is "fitted" to the smallest of
-    /// the two, so a single variant reports `int` or `long` from its range.
+    /// the two, so this variant reports `int` or `long` from its range.
     Int(i64),
-    /// An arbitrary precision integer (`bigint`), only for values that do
-    /// not fit in an `i64`.
+    /// A `long` whose value fits in an `int`, where the reference engine
+    /// does not fit it: `-2147483648`, `string.to_long`, the ticks of a time
+    /// span. It computes and prints like the same [`Value::Int`]; only its
+    /// type differs. Build integers with [`Value::long`] or `From`.
+    Long(i32),
+    /// An arbitrary precision integer (`bigint`), for values that do not fit
+    /// in an `i64` (and the literal `-9223372036854775808`, which does).
     BigInt(Arc<BigInt>),
     /// A `double`.
     Double(f64),
@@ -49,6 +54,11 @@ pub enum Value {
     Decimal(Decimal),
     /// An immutable string.
     String(Arc<str>),
+    /// One character of an enumerated string (.NET `char`). Operators treat
+    /// it as a one-character string; it prints without quotes inside
+    /// collections and never equals a string in `array.contains` or
+    /// `array.uniq`.
+    Char(char),
     /// An array (reference semantics).
     Array(Array),
     /// An object (reference semantics).
@@ -62,6 +72,9 @@ pub enum Value {
     DateTime(DateTime),
     /// A duration (.NET `TimeSpan`, 100 ns ticks).
     TimeSpan(TimeSpan),
+    /// The `day_of_week` or `kind` of a date (.NET enums): prints its name
+    /// and computes with its number.
+    DateEnum(DateEnum),
 }
 
 impl Value {
@@ -79,6 +92,11 @@ impl Value {
         }
     }
 
+    /// Creates an integer value typed `long` whatever its size.
+    pub fn long(value: i64) -> Value {
+        i32::try_from(value).map_or(Value::Int(value), Value::Long)
+    }
+
     /// Returns `true` for `null`.
     pub fn is_null(&self) -> bool {
         matches!(self, Value::Null)
@@ -91,12 +109,12 @@ impl Value {
 
     /// Returns `true` for all numeric variants.
     pub fn is_number(&self) -> bool {
-        matches!(self, Value::Int(_) | Value::BigInt(_) | Value::Double(_) | Value::Float(_) | Value::Decimal(_))
+        self.is_integer() || matches!(self, Value::Double(_) | Value::Float(_) | Value::Decimal(_))
     }
 
     /// Returns `true` for integer variants.
     pub fn is_integer(&self) -> bool {
-        matches!(self, Value::Int(_) | Value::BigInt(_))
+        matches!(self, Value::Int(_) | Value::Long(_) | Value::BigInt(_))
     }
 
     /// Returns the string slice of a string value.
@@ -151,11 +169,13 @@ impl Value {
                     "long"
                 }
             }
+            Value::Long(_) => "long",
             Value::BigInt(_) => "bigint",
             Value::Double(_) => "double",
             Value::Float(_) => "float",
             Value::Decimal(_) => "decimal",
             Value::String(_) => "string",
+            Value::Char(_) => "Char",
             Value::Array(a) => {
                 if a.is_iterator() {
                     "range"
@@ -163,11 +183,13 @@ impl Value {
                     "array"
                 }
             }
+            Value::Object(o) if o.is_pair() => "KeyValuePair<string, Object>",
             Value::Object(_) => "object",
             Value::Range(_) => "range",
             Value::Function(_) => "function",
             Value::DateTime(_) => "DateTime",
             Value::TimeSpan(_) => "TimeSpan",
+            Value::DateEnum(_) => "enum",
         }
     }
 
@@ -245,17 +267,20 @@ impl fmt::Debug for Value {
             Value::Empty => f.write_str("empty"),
             Value::Bool(b) => write!(f, "{b}"),
             Value::Int(i) => write!(f, "{i}"),
+            Value::Long(i) => write!(f, "{i}L"),
             Value::BigInt(i) => write!(f, "{i}n"),
             Value::Double(d) => write!(f, "{d:?}"),
             Value::Float(d) => write!(f, "{d:?}f"),
             Value::Decimal(d) => write!(f, "{d}m"),
             Value::String(s) => write!(f, "{s:?}"),
+            Value::Char(c) => write!(f, "{c:?}"),
             Value::Array(a) => write!(f, "Array(len={})", a.len()),
             Value::Object(o) => write!(f, "Object(len={})", o.len()),
             Value::Range(r) => write!(f, "Range({})", r.describe()),
             Value::Function(func) => write!(f, "Function({})", func.name()),
             Value::DateTime(d) => write!(f, "DateTime({d:?})"),
             Value::TimeSpan(t) => write!(f, "TimeSpan({})", t.ticks),
+            Value::DateEnum(e) => write!(f, "{e:?}"),
         }
     }
 }
@@ -1428,6 +1453,8 @@ impl Members {
 pub(crate) struct ObjectData {
     map: Members,
     readonly: bool,
+    /// Whether this is a `{key, value}` pair ([`Object::is_pair`]).
+    pair: bool,
     /// Bumped when a member is added or removed (not when a value is
     /// replaced), like a .NET `Dictionary` version.
     version: u64,
@@ -1482,11 +1509,7 @@ impl Object {
 
     /// Creates an empty object with room for `capacity` members.
     pub fn with_capacity(capacity: usize) -> Self {
-        Object(Arc::new(Storage::new(ObjectData {
-            map: Members::with_capacity(capacity),
-            readonly: false,
-            version: 0,
-        })))
+        Object(Arc::new(Storage::new(ObjectData { map: Members::with_capacity(capacity), ..ObjectData::default() })))
     }
 
     /// Creates a sealed object (see [`Value::seal`]) from its members, in
@@ -1504,7 +1527,7 @@ impl Object {
             }
             map.insert(name.into(), Slot { value, readonly: false });
         }
-        let data = ObjectData { map, readonly: true, version: 0 };
+        let data = ObjectData { map, readonly: true, ..ObjectData::default() };
         Object(Arc::new(Storage::new_sealed(data, ObjectData { readonly: true, ..ObjectData::default() })))
     }
 
@@ -1513,8 +1536,24 @@ impl Object {
     /// converts the node once.
     pub fn host(data: Arc<dyn HostData>, node: u32) -> Self {
         let members = Members::Host(HostMembers { node: HostRef { data, node }, converted: OnceLock::new() });
-        let data = ObjectData { map: members, readonly: true, version: 0 };
+        let data = ObjectData { map: members, readonly: true, ..ObjectData::default() };
         Object(Arc::new(Storage::new_sealed(data, ObjectData { readonly: true, ..ObjectData::default() })))
+    }
+
+    /// Makes this object the pair a member of an enumerated object is
+    /// (see [`Self::is_pair`]): read-only for good.
+    pub(crate) fn mark_pair(&self) {
+        let mut data = self.0.write();
+        data.pair = true;
+        data.readonly = true;
+    }
+
+    /// Whether this is a `{key, value}` pair, an item of an enumerated
+    /// object (.NET `KeyValuePair`). A pair is read like an object, but it is
+    /// not a dictionary: it is read-only, cannot be enumerated, and equals
+    /// any pair with the same key and value.
+    pub fn is_pair(&self) -> bool {
+        self.0.read().pair
     }
 
     /// Member `name` of a host object read in place: `None` when this is
@@ -1857,7 +1896,7 @@ impl Object {
     /// member, object writable).
     pub fn shallow_clone(&self) -> Object {
         let data = self.0.read();
-        Object(Arc::new(Storage::new(ObjectData { map: data.map.clone(), readonly: false, version: 0 })))
+        Object(Arc::new(Storage::new(ObjectData { map: data.map.clone(), pair: data.pair, ..ObjectData::default() })))
     }
 
     /// Replaces the value of an existing member, keeping its read-only flag

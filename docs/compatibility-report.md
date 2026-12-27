@@ -41,21 +41,11 @@ Examples using `math.uuid` and `math.random` are excluded (random output).
 
 | Group | Cases | Identical to Scriban | Rate |
 |---|---:|---:|---:|
-| builtin functions | 12876 | 12775 | 99.22% |
-| curated | 218 | 217 | 99.54% |
-| generated binary operators | 7220 | 7128 | 98.73% |
+| builtin functions | 12876 | 12876 | 100.00% |
+| curated | 253 | 253 | 100.00% |
+| generated binary operators | 7220 | 7220 | 100.00% |
 | generated precedence | 600 | 600 | 100.00% |
 | generated unary operators | 57 | 57 | 100.00% |
-| **Total** | 20971 | 20777 | 99.07% |
+| **Total** | 21006 | 21006 | 100.00% |
 
-Documented intentional divergences (`known-divergences.toml`):
-
-| Reason | Cases |
-|---|---:|
-| BigInteger written as a JSON number, not as .NET properties | 1 |
-| char model: strings enumerate as 1-char strings | 97 |
-| date enum members | 1 |
-| key/value pairs are objects (error type name) | 3 |
-| long-typed negative int literal (error type name) | 92 |
-
-Every other case produces byte-identical output, values, types and error messages.
+Every case produces byte-identical output, values, types and error messages.

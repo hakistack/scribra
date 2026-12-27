@@ -40,9 +40,10 @@ use std::sync::{Arc, OnceLock};
 
 pub use scribra_runtime::loader::IncludeRequest;
 pub use scribra_runtime::{
-    Args, Array, CancellationToken, Capabilities, Context, DateTime, Environment, ErrorKind, FromValue, Function,
-    HostData, HostValue, IncludeCache, IntoFunction, IntoResult, Limits, MemoryLoader, Object, Options, Output,
-    ParamInfo, ParamKind, Range, RuntimeError, Signature, TemplateLoader, TimeSpan, Value, VarParams,
+    Args, Array, CancellationToken, Capabilities, Context, DateEnum, DateKind, DateTime, DayOfWeek, Environment,
+    ErrorKind, FromValue, Function, HostData, HostValue, IncludeCache, IntoFunction, IntoResult, Limits, MemoryLoader,
+    Object, Options, Output, ParamInfo, ParamKind, Range, RuntimeError, Signature, TemplateLoader, TimeSpan, Value,
+    VarParams,
 };
 pub use scribra_runtime::{
     AsyncRun, AsyncTemplateLoader, BoxFuture, CachePolicy, Effects, IntoAsyncFunction, RenderTask,

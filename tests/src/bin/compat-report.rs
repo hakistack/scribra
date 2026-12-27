@@ -200,15 +200,18 @@ fn main() {
     if missing > 0 {
         let _ = writeln!(md, "{missing} cases have no recorded reference result (regenerate the golden file).\n");
     }
-    let _ = writeln!(md, "Documented intentional divergences (`known-divergences.toml`):\n");
-    let _ = writeln!(md, "| Reason | Cases |");
-    let _ = writeln!(md, "|---|---:|");
-    for (reason, n) in &reasons {
-        let _ = writeln!(md, "| {reason} | {n} |");
+    if !reasons.is_empty() {
+        let _ = writeln!(md, "Documented intentional divergences (`known-divergences.toml`):\n");
+        let _ = writeln!(md, "| Reason | Cases |");
+        let _ = writeln!(md, "|---|---:|");
+        for (reason, n) in &reasons {
+            let _ = writeln!(md, "| {reason} | {n} |");
+        }
+        md.push('\n');
     }
-    md.push('\n');
     if unexplained.is_empty() {
-        let _ = writeln!(md, "Every other case produces byte-identical output, values, types and error messages.");
+        let every = if reasons.is_empty() { "Every" } else { "Every other" };
+        let _ = writeln!(md, "{every} case produces byte-identical output, values, types and error messages.");
     } else {
         let _ = writeln!(md, "Unexplained divergences ({}):\n", unexplained.len());
         for id in &unexplained {

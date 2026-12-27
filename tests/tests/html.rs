@@ -151,6 +151,10 @@ fn text_and_attributes_are_escaped() {
     assert_eq!(render_html(r#"<p sb-text="x">placeholder</p>"#, &model), format!("<p>{escaped}</p>"));
     assert_eq!(render_html("<textarea>{{ x }}</textarea>", &model), format!("<textarea>{escaped}</textarea>"));
     assert_eq!(render_html("<title>{{ x }}</title>", &model), format!("<title>{escaped}</title>"));
+    // character by character
+    let model = context! { x: "<\"" };
+    let characters = r#"<b sb-for="c in x" title="{{ c }}">{{ c }}</b>"#;
+    assert_eq!(render_html(characters, &model), r#"<b title="&lt;">&lt;</b><b title="&quot;">&quot;</b>"#);
 }
 
 #[test]

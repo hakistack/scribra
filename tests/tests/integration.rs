@@ -124,6 +124,12 @@ fn scripts_and_expressions_evaluate_to_typed_values() {
     let summary: Summary = script.evaluate_as(&context! { users: [{ name: "a" }, { name: "b" }] }).expect("evaluate");
     assert_eq!(summary, Summary { count: 2, names: vec!["a".into(), "b".into()] });
 
+    // characters and date enums deserialize like the text and number they are
+    let script = engine.compile_script("ret [(array.first 'é1'), (string.to_long '5')]").expect("compile");
+    assert_eq!(script.evaluate_as::<(String, i64), _>(&Value::Null).expect("evaluate"), ("é".into(), 5));
+    let script = engine.compile_script("ret (date.parse '2020-01-02').day_of_week").expect("compile");
+    assert_eq!(script.evaluate_as::<u8, _>(&Value::Null).expect("evaluate"), 4);
+
     let expression = engine.compile_expression("price * quantity > 100").expect("compile");
     let big: bool = expression.evaluate_as(&context! { price: 30, quantity: 4 }).expect("evaluate");
     let small: bool = expression.evaluate_as(&context! { price: 30, quantity: 3 }).expect("evaluate");
@@ -146,6 +152,9 @@ fn host_functions_receive_converted_arguments_and_report_errors() {
     assert_eq!(render("{{ checked_div 10 2 }}").expect("render"), "5");
     let e = render("{{ checked_div 1 0 }}").expect_err("host error");
     assert!(e.to_string().contains("division by zero"), "{e}");
+    // a callback converts its arguments too: characters, numbers
+    assert_eq!(render("{{ 'ab' | array.each @greet }}").expect("render"), r#"["Hello a.", "Hello b."]"#);
+    assert_eq!(render("{{ [1, 2.5] | array.each @greet }}").expect("render"), r#"["Hello 1.", "Hello 2.5."]"#);
 }
 
 #[test]
@@ -845,6 +854,9 @@ mod auto_escape {
         assert_eq!(run(&engine, "{{ for x in xs }}[{{ x }}]{{ end }}"), "[&lt;i&gt;][x]");
         assert_eq!(run(&engine, "{{ name | string.upcase }}"), "&lt;B&gt;ANA &amp; CO&lt;/B&gt;");
         assert_eq!(run(&engine, "{{ xs }}"), "[&quot;&lt;i&gt;&quot;, &quot;x&quot;]");
+        // the characters of a string, alone and in a list
+        assert_eq!(run(&engine, "{{ for c in '<é😀' }}{{ c }}{{ end }}"), "&lt;&#233;&#128512;");
+        assert_eq!(run(&engine, "{{ name | array.limit 3 }}"), "[&lt;, b, &gt;]");
         // a template function's body writes through the same statements
         assert_eq!(
             run(&engine, "{{ func cell; }}<td>{{ $0 }}</td>{{ end }}{{ cell name }}"),

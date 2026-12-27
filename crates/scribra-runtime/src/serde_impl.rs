@@ -26,6 +26,8 @@ impl Serialize for Bounded<'_> {
             Value::Null | Value::Empty => serializer.serialize_unit(),
             Value::Bool(b) => serializer.serialize_bool(*b),
             Value::Int(i) => serializer.serialize_i64(*i),
+            Value::Long(i) => serializer.serialize_i32(*i),
+            Value::DateEnum(e) => serializer.serialize_i32(e.number()),
             Value::BigInt(b) => match i128::try_from(&**b) {
                 Ok(i) => serializer.serialize_i128(i),
                 Err(_) => serializer.collect_str(b),
@@ -34,6 +36,7 @@ impl Serialize for Bounded<'_> {
             Value::Float(f) => serializer.serialize_f32(*f),
             Value::Decimal(d) => serializer.collect_str(d),
             Value::String(s) => serializer.serialize_str(s),
+            Value::Char(c) => serializer.serialize_char(*c),
             Value::Array(_) | Value::Range(_) => {
                 let len = list_len(self.0);
                 let mut seq = serializer.serialize_seq(len)?;

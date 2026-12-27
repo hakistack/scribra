@@ -2,7 +2,9 @@
 
 use std::fmt::Write as _;
 
-use scribra_runtime::{Args, Context, ErrorKind, Object, ParamKind, Result, RuntimeError, Span, TimeSpan, Value};
+use scribra_runtime::{
+    Args, Context, DateEnum, ErrorKind, Object, ParamKind, Result, RuntimeError, Span, TimeSpan, Value,
+};
 use scribra_syntax::numfmt::{write_f32, write_f64};
 use scribra_syntax::{ParserOptions, ScriptMode, SourceFile};
 
@@ -167,8 +169,29 @@ fn json_number(out: &mut String, value: &Value) {
         Value::Int(i) => {
             let _ = write!(out, "{i}");
         }
+        Value::Long(i) => {
+            let _ = write!(out, "{i}");
+        }
+        // System.Text.Json has no converter for `BigInteger`: it writes the
+        // public properties
         Value::BigInt(b) => {
-            let _ = write!(out, "{b}");
+            use num_bigint::Sign;
+            let sign = match b.sign() {
+                Sign::Minus => -1,
+                Sign::NoSign => 0,
+                Sign::Plus => 1,
+            };
+            let power_of_two = sign == 1 && b.magnitude().count_ones() == 1;
+            let _ = write!(
+                out,
+                r#"{{"IsPowerOfTwo":{power_of_two},"IsZero":{},"IsOne":{},"IsEven":{},"Sign":{sign}}}"#,
+                sign == 0,
+                **b == 1.into(),
+                !b.bit(0),
+            );
+        }
+        Value::DateEnum(e) => {
+            let _ = write!(out, "{}", e.number());
         }
         Value::Double(d) => {
             let mut buf = [0u8; 32];
@@ -182,6 +205,16 @@ fn json_number(out: &mut String, value: &Value) {
             let _ = write!(out, "{d}");
         }
         _ => {}
+    }
+}
+
+/// .NET `Enum.ToString(format)`.
+fn format_enum(value: DateEnum, format: &str) -> std::result::Result<String, String> {
+    match format {
+        "" | "G" | "g" | "F" | "f" => Ok(value.name().to_string()),
+        "D" | "d" => Ok(value.number().to_string()),
+        "X" | "x" => Ok(format!("{:08X}", value.number())),
+        _ => Err("Format string can be only \"G\", \"g\", \"X\", \"x\", \"F\", \"f\", \"D\" or \"d\".".to_string()),
     }
 }
 
@@ -218,7 +251,10 @@ impl JsonWriter<'_, '_, '_> {
         match value {
             Value::Null | Value::Empty => self.out.push_str("null"),
             Value::Bool(b) => self.out.push_str(if *b { "true" } else { "false" }),
-            Value::Int(_) | Value::BigInt(_) | Value::Decimal(_) => json_number(&mut self.out, value),
+            Value::Int(_) | Value::Long(_) | Value::BigInt(_) | Value::Decimal(_) | Value::DateEnum(_) => {
+                json_number(&mut self.out, value)
+            }
+            Value::Char(c) => write_string(&mut self.out, c.encode_utf8(&mut [0; 4])),
             Value::Double(_) | Value::Float(_) => {
                 let f = match value {
                     Value::Double(d) => *d,
@@ -357,7 +393,15 @@ pub(crate) fn namespace() -> Object {
         if let Some(num) = Num::from_value(&value) {
             return format_number_value(args, &num, &format, culture_name.as_deref());
         }
-        if !matches!(value, Value::DateTime(_) | Value::TimeSpan(_) | Value::Object(_)) {
+        match &value {
+            // `char` ignores the format
+            Value::Char(c) => return Ok(Value::from(c.to_string())),
+            Value::DateEnum(e) => return format_enum(*e, &format).map(Value::from).map_err(|m| fail(args, m)),
+            _ => {}
+        }
+        if !matches!(&value, Value::DateTime(_) | Value::TimeSpan(_))
+            && !value.as_object().is_some_and(|o| !o.is_pair())
+        {
             let shown = crate::util::display(ctx, &value)?;
             return Err(RuntimeError::new(args.span(), format!("Unexpected `{shown}`. Must be a formattable object")));
         }
@@ -415,7 +459,7 @@ pub(crate) fn namespace() -> Object {
             Value::Null => 0,
             Value::String(s) => utf16_len(&s) as i64,
             Value::Array(a) => a.len() as i64,
-            Value::Object(o) => o.len() as i64,
+            Value::Object(o) if !o.is_pair() => o.len() as i64,
             v @ Value::Range(_) => enumerate(ctx, args.span(), &v)?.len() as i64,
             _ => 0,
         }))
@@ -425,9 +469,8 @@ pub(crate) fn namespace() -> Object {
             Value::Null => Value::Null,
             Value::String(_) => Value::from("string"),
             Value::Bool(_) => Value::from("boolean"),
-            Value::Int(_) | Value::BigInt(_) | Value::Double(_) | Value::Float(_) | Value::Decimal(_) => {
-                Value::from("number")
-            }
+            // a `char` is a .NET primitive
+            v if v.is_number() || matches!(v, Value::Char(_)) => Value::from("number"),
             Value::Range(_) => Value::from("iterator"),
             Value::Array(a) => Value::from(if a.is_iterator() { "iterator" } else { "array" }),
             _ => Value::from("object"),

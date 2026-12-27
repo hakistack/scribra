@@ -1024,6 +1024,7 @@ impl<'o> Context<'o> {
         let (key_name, value_name) = (self.special_name(2, "key"), self.special_name(3, "value"));
         pair.insert(key_name, Value::String(key));
         pair.insert(value_name, value);
+        pair.mark_pair();
         Value::Object(pair)
     }
 
@@ -2156,6 +2157,7 @@ impl<'o> Context<'o> {
             | Value::Empty
             | Value::Bool(_)
             | Value::Int(_)
+            | Value::Long(_)
             | Value::BigInt(_)
             | Value::Double(_)
             | Value::Float(_)
@@ -2186,6 +2188,7 @@ impl<'o> Context<'o> {
         let short = self.tostr_level == 0 && (max == 0 || max > 32);
         match value {
             Value::String(s) => return self.write(s),
+            Value::Char(c) => return self.write(c.encode_utf8(&mut [0; 4])),
             Value::Bool(b) if short => return self.write(if *b { "true" } else { "false" }),
             Value::Int(i) if short => {
                 let mut buf = [0u8; 20];
@@ -2379,7 +2382,10 @@ impl<'o> Context<'o> {
             }
             Value::Bool(b) => if *b { "true" } else { "false" }.into(),
             Value::Int(i) => i.to_string(),
+            Value::Long(i) => i.to_string(),
             Value::BigInt(b) => b.to_string(),
+            Value::Char(c) => c.to_string(),
+            Value::DateEnum(e) => e.name().to_string(),
             Value::Double(d) => scribra_syntax::numfmt::format_f64(*d),
             Value::Float(f) => scribra_syntax::numfmt::format_f32(*f),
             Value::Decimal(d) => d.to_string(),

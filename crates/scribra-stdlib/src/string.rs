@@ -388,9 +388,9 @@ fn pad_check(ctx: &Context<'_>, args: &Args, width: i64) -> Result<()> {
     if width < 0 {
         return Err(fail(
             args,
-            "Non-negative number required. (Parameter 'totalWidth')\nActual value was ".to_string()
-                + &width.to_string()
-                + ".",
+            format!(
+                "totalWidth ('{width}') must be a non-negative value. (Parameter 'totalWidth')\nActual value was {width}."
+            ),
         ));
     }
     Ok(())
@@ -697,7 +697,7 @@ pub(crate) fn namespace() -> scribra_runtime::Object {
         Ok(opt_str(args.get(0))
             .and_then(parse_integer)
             .and_then(|v| i64::try_from(v).ok())
-            .map_or(Value::Null, Value::Int))
+            .map_or(Value::Null, Value::long))
     });
     ns.add("to_float", &[req("text", Str)], |_, args| {
         Ok(opt_str(args.get(0)).and_then(parse_float).map_or(Value::Null, |v| Value::Float(v as f32)))

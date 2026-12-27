@@ -5,7 +5,7 @@ use scribra_syntax::ast::BinaryOp;
 
 use crate::culture;
 use crate::numfmt::{self, Num};
-use crate::util::{Ns, f64_arg, fail, int_arg, is_number, opt, opt_str, req, str_or_empty};
+use crate::util::{Ns, f64_arg, fail, int_arg, opt, opt_str, req, str_or_empty};
 
 use ParamKind::{Any, Double, Int, OptionalString as Str};
 
@@ -74,11 +74,12 @@ pub(crate) fn namespace() -> Object {
                 Some(v) => Value::Int(v),
                 None => return Err(fail(args, "Negating the minimum value of a twos complement number is invalid.")),
             },
+            Value::Long(i) => Value::long(i64::from(*i).abs()),
             Value::BigInt(b) => Value::from_bigint(num_traits::Signed::abs(&**b)),
             Value::Double(d) => Value::Double(d.abs()),
             Value::Float(f) => Value::Float(f.abs()),
             Value::Decimal(d) => Value::Decimal(d.abs()),
-            Value::Bool(_) => args.get(0).clone(),
+            Value::Bool(_) | Value::Char(_) => args.get(0).clone(),
             other => {
                 let shown = crate::util::display(ctx, &other.clone())?;
                 return Err(scribra_runtime::RuntimeError::new(
@@ -120,7 +121,7 @@ pub(crate) fn namespace() -> Object {
         verify_format_precision(ctx, args, format)?;
         format_number_value(args, &num, format, opt_str(args.get(2)))
     });
-    ns.add("is_number", &[req("value", Any)], |_, args| Ok(Value::Bool(is_number(args.get(0)))));
+    ns.add("is_number", &[req("value", Any)], |_, args| Ok(Value::Bool(args.get(0).is_number())));
     ns.add("minus", &[req("value", Any), req("with", Any)], |ctx, args| {
         binary(ctx, args.span(), BinaryOp::Subtract, args.get(0).clone(), args.get(1).clone())
     });

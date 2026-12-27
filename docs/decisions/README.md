@@ -41,11 +41,8 @@ marked as an intentional divergence say how the divergence is tested.
 
 | Divergence | ADR | How it is tested |
 |---|---|---|
-| One 64-bit integer variant (`-2147483648` typed `int`, not `long`) | 0007 | 92 cases in `tests/differential/known-divergences.toml` |
-| Characters modeled as one-character strings | 0007 | 97 listed differential cases |
-| Object entries as `{key, value}` objects instead of `KeyValuePair` | 0007 | 3 listed differential cases |
+| Strings enumerate by Unicode character, not UTF-16 unit (an emoji is one item, not two) | 0007 | Not listed: no differential case enumerates one |
 | Lazy sequences built once: their items count once, with no nesting limit | 0007 | Not listed: results are identical, only loop budgets differ |
-| Date enum members (`DayOfWeek`, `Kind`) not printed as .NET enums | 0007, 0013 | 1 listed differential case |
 | .NET-only regex constructs rejected (linear-time engine) | 0012 | `tests/tests/security.rs::catastrophic_regex_runs_in_linear_time`; regex builtin differential cases |
 | Dates are local times in a UTC zone | 0013 | Oracle pinned to `TZ=UTC`, invariant culture |
 
