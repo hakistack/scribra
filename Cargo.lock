@@ -1040,7 +1040,7 @@ checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 
 [[package]]
 name = "scribra"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "criterion",
  "num-bigint",
@@ -1054,7 +1054,7 @@ dependencies = [
 
 [[package]]
 name = "scribra-benchmarks"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "criterion",
  "dhat",
@@ -1065,7 +1065,7 @@ dependencies = [
 
 [[package]]
 name = "scribra-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "clap",
  "scribra",
@@ -1075,7 +1075,7 @@ dependencies = [
 
 [[package]]
 name = "scribra-html"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "proptest",
  "scribra-syntax",
@@ -1083,7 +1083,7 @@ dependencies = [
 
 [[package]]
 name = "scribra-runtime"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "indexmap",
  "num-bigint",
@@ -1097,7 +1097,7 @@ dependencies = [
 
 [[package]]
 name = "scribra-stdlib"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64",
  "hmac",
@@ -1114,7 +1114,7 @@ dependencies = [
 
 [[package]]
 name = "scribra-syntax"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "insta",
  "num-bigint",
@@ -1127,7 +1127,7 @@ dependencies = [
 
 [[package]]
 name = "scribra-tests"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "proptest",
  "scribra",

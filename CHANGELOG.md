@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-27
+
 The reference engine is now Scriban 7.7.0 (0.1.0 followed 7.6.1).
 
 ### Added

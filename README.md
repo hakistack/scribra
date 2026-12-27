@@ -93,7 +93,7 @@ Template, script and expression modes, plus eight builtin namespaces:
 
 ```toml
 [dependencies]
-scribra = "0.1"
+scribra = "0.2"
 ```
 
 ### Configure an engine and add host functions
