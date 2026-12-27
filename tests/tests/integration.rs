@@ -668,6 +668,11 @@ mod include_cache {
         assert_eq!(render(&changing).expect("render"), "one");
         assert_eq!(render(&fixed).expect("render"), "one");
         std::fs::write(dir.join("part.txt"), "two").expect("write");
+        // same size: only the date tells the texts apart, and two quick writes
+        // can get the same one
+        let file = std::fs::File::options().write(true).open(dir.join("part.txt")).expect("open");
+        file.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(10)).expect("date");
+        drop(file);
         assert_eq!(render(&changing).expect("render"), "two");
         assert_eq!(render(&fixed).expect("render"), "one");
         fixed.clear_include_cache();
