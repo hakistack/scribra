@@ -66,3 +66,11 @@ Negative:
 - **Rewriting statements into `EscapeExpr` nodes at compile time.** Misses
   templates compiled by the include loader and changes what `analyze()`
   and the printer show.
+
+## Amendment (2026-12-27): `string.raw`
+
+Scriban 7.7.0 added `string.raw`, which marks a text as already escaped for
+hosts that encode their output. In Scribra it returns its text unchanged and
+`auto_escape` still encodes it. If it bypassed the encoder, any template could
+write markup without the `raw_html` capability. `html.raw` remains the way to
+do that.

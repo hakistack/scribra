@@ -117,3 +117,10 @@ This ADR defines how compatibility claims are made. Only the numbers in
 `docs/compatibility-report.md`, produced by `compat-report`, may be quoted
 as verified. Each intentional divergence is explained in its own ADR
 (0007, 0012, 0013).
+
+## Amendment (2026-12-27): reference 7.7.0
+
+The oracle, the vendored fixtures and the recorded answers moved from Scriban
+7.6.1 to 7.7.0 (commit `f6b75dec9fda9d8dec82c049a460c6153dc6b9fc`). The
+numbers above are those of 7.6.1; the current ones are in
+[compatibility-report.md](../compatibility-report.md).

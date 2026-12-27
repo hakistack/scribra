@@ -17,6 +17,7 @@
 //!    > promoted to big integers instead of overflowing (bounded by
 //!    > [`MAX_BIGINT_BITS`]).
 
+use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::sync::Arc;
 
@@ -33,70 +34,41 @@ use crate::error::{Result, RuntimeError};
 use crate::value::{Range, Value};
 
 /// Maximum magnitude of a shift amount.
-pub const MAX_SHIFT: i64 = 1024 * 1024;
+pub const MAX_SHIFT: i64 = 64 * 1024;
 /// Maximum number of bits of an integer result.
-pub const MAX_BIGINT_BITS: u64 = MAX_SHIFT as u64 + 64;
+pub const MAX_BIGINT_BITS: u64 = scribra_syntax::ast::MAX_INTEGER_BITS;
 
 const DIVIDE_BY_ZERO: &str = "Attempted to divide by zero.";
 const DECIMAL_OVERFLOW: &str = "Value was either too large or too small for a Decimal.";
 
-/// Formats a value the way .NET `object.ToString()` does (with the
-/// invariant culture), as interpolated into the reference engine's
-/// diagnostics: collections print their type name, objects their members
-/// without quoting strings, dates in the general (`G`) format.
+/// Longest value text quoted in a diagnostic, in UTF-16 units.
+const MAX_ERROR_VALUE_LENGTH: usize = 256;
+/// Largest integer printed with its digits in a diagnostic, in bits.
+const MAX_ERROR_INTEGER_BITS: u64 = 1024;
+
+/// Cuts a text quoted in a diagnostic to 256 UTF-16 units plus `...`.
+pub fn error_text(text: &str) -> Cow<'_, str> {
+    let end = crate::context::utf16_prefix(text, MAX_ERROR_VALUE_LENGTH);
+    if end == text.len() { Cow::Borrowed(text) } else { Cow::Owned(format!("{}...", &text[..end])) }
+}
+
+/// Formats a value quoted in a diagnostic (`FormatErrorValue` of the
+/// reference engine): its template text cut to 256 UTF-16 units, the size
+/// instead of the digits for huge integers, and `<type>` when the value
+/// cannot be formatted, so the original error is never masked.
 pub fn display_for_error(ctx: &mut Context<'_>, value: &Value) -> String {
-    display_depth(ctx, value, 0)
-}
-
-fn display_depth(ctx: &mut Context<'_>, value: &Value, depth: usize) -> String {
     match value {
-        Value::Null => String::new(),
-        Value::Bool(true) => "True".into(),
-        Value::Bool(false) => "False".into(),
-        Value::String(s) => s.to_string(),
-        Value::Array(a) if !a.is_iterator() => "Scriban.Runtime.ScriptArray".into(),
-        Value::Array(_) | Value::Range(_) => "Scriban.Runtime.ScriptRange".into(),
-        Value::DateTime(d) => {
-            format!(
-                "{:02}/{:02}/{:04} {:02}:{:02}:{:02}",
-                d.month(),
-                d.day(),
-                d.year(),
-                d.hour(),
-                d.minute(),
-                d.second()
-            )
+        Value::Null => return String::new(),
+        Value::String(s) => return error_text(s).into_owned(),
+        Value::BigInt(b) if bit_length(b) > MAX_ERROR_INTEGER_BITS => {
+            return format!("<integer ({} bits)>", bit_length(b));
         }
-        Value::Object(o) => {
-            if depth >= ctx.limits.object_recursion_limit.max(1) as usize {
-                return "...".into();
-            }
-            let mut text = String::from("{");
-            for (i, (key, item)) in o.entries().into_iter().enumerate() {
-                if i > 0 {
-                    text.push_str(", ");
-                }
-                if is_simple_key(&key) {
-                    text.push_str(&key);
-                } else {
-                    text.push('"');
-                    text.push_str(&crate::context::escape_string(&key));
-                    text.push('"');
-                }
-                text.push_str(": ");
-                text.push_str(&display_depth(ctx, &item, depth + 1));
-            }
-            text.push('}');
-            text
-        }
-        other => ctx.to_string(other).ok().flatten().unwrap_or_default(),
+        _ => {}
     }
-}
-
-/// `ScriptObject.IsSimpleKey`: a key printable without quotes.
-fn is_simple_key(key: &str) -> bool {
-    let mut chars = key.chars();
-    chars.next().is_some_and(|c| c.is_alphabetic() || c == '_') && chars.all(|c| c.is_alphanumeric() || c == '_')
+    match ctx.truncated_text(value, MAX_ERROR_VALUE_LENGTH) {
+        Ok(text) => text.unwrap_or_default(),
+        Err(_) => format!("<{}>", value.type_name()),
+    }
 }
 
 /// Evaluates a binary operator. `span` is the operator span used for
@@ -129,7 +101,7 @@ pub fn binary(
         return Ok(null_op(op, left.is_null() && right.is_null()));
     }
     if matches!(left, Value::Empty) || matches!(right, Value::Empty) {
-        return empty_op(op, &left, &right, span);
+        return empty_op(ctx, op, &left, &right, span);
     }
     if left.is_list() || right.is_list() {
         return list_op(ctx, span, op, left_span, left, right_span, right);
@@ -177,7 +149,7 @@ fn null_op(op: BinaryOp, both: bool) -> Value {
     }
 }
 
-fn empty_op(op: BinaryOp, left: &Value, right: &Value, span: Span) -> Result<Value> {
+fn empty_op(ctx: &mut Context<'_>, op: BinaryOp, left: &Value, right: &Value, span: Span) -> Result<Value> {
     use BinaryOp::*;
     let left_empty = matches!(left, Value::Empty);
     let right_empty = matches!(right, Value::Empty);
@@ -201,14 +173,13 @@ fn empty_op(op: BinaryOp, left: &Value, right: &Value, span: Span) -> Result<Val
         Add | Subtract | Multiply | Power | BinaryOr | BinaryAnd | Divide | DivideRound | Modulus | RangeInclude
         | RangeExclude => Value::Empty,
         _ => {
+            let mut shown = |value: &Value, empty: bool| {
+                if empty { "empty".to_string() } else { display_for_error(ctx, value) }
+            };
+            let (l, r) = (shown(left, left_empty), shown(right, right_empty));
             return Err(RuntimeError::new(
                 span,
-                format!(
-                    "Operator `{}` is not implemented for `{}` / `{}`",
-                    op.as_str(),
-                    if left_empty { "empty" } else { "value" },
-                    if right_empty { "empty" } else { "value" }
-                ),
+                format!("Operator `{}` is not implemented for `{l}` / `{r}`", op.as_str()),
             ));
         }
     })
@@ -247,6 +218,15 @@ fn ordinal_cmp_str(a: &str, b: &str) -> Ordering {
     if !wide(a) && !wide(b) { a.as_bytes().cmp(b.as_bytes()) } else { a.encode_utf16().cmp(b.encode_utf16()) }
 }
 
+/// The text of a concatenation operand: a string is used as it is, the
+/// string limit applies to the result.
+fn concatenation_operand<'v>(ctx: &mut Context<'_>, value: &'v Value) -> Result<Cow<'v, str>> {
+    Ok(match value {
+        Value::String(text) => Cow::Borrowed(text),
+        other => Cow::Owned(ctx.to_string_or_empty(other)?),
+    })
+}
+
 fn string_op(
     ctx: &mut Context<'_>,
     span: Span,
@@ -259,15 +239,20 @@ fn string_op(
     use BinaryOp::*;
     match op {
         Add => {
-            // borrow strings that convert to themselves; one buffer sized once
-            let l = match ctx.plain_str(&left) {
-                Some(text) => std::borrow::Cow::Borrowed(text),
-                None => std::borrow::Cow::Owned(ctx.to_string_or_empty(&left)?),
-            };
-            let r = match ctx.plain_str(&right) {
-                Some(text) => std::borrow::Cow::Borrowed(text),
-                None => std::borrow::Cow::Owned(ctx.to_string_or_empty(&right)?),
-            };
+            // borrow strings; one buffer sized once
+            let l = concatenation_operand(ctx, &left)?;
+            let r = concatenation_operand(ctx, &right)?;
+            let limit = ctx.limits.limit_to_string;
+            // UTF-16 units never exceed UTF-8 bytes: the length is a quick bound
+            if limit > 0
+                && l.len() + r.len() > limit
+                && crate::context::utf16_len(&l) + crate::context::utf16_len(&r) > limit
+            {
+                return Err(RuntimeError::limit(
+                    span,
+                    format!("String concatenation exceeds LimitToString `{limit}`."),
+                ));
+            }
             let mut joined = String::with_capacity(l.len() + r.len());
             joined.push_str(&l);
             joined.push_str(&r);
@@ -334,20 +319,26 @@ fn list_kind(value: &Value) -> Option<ListKind> {
     }
 }
 
-/// Materializes an operand as a list under `kind`'s conversion rules.
+/// Materializes an operand as a list under `kind`'s conversion rules. An
+/// array operator copies any other sequence first, one step per item.
 fn list_items(ctx: &mut Context<'_>, span: Span, kind: ListKind, value: &Value) -> Result<Option<Vec<Value>>> {
-    Ok(match value {
-        Value::Array(a) => Some(a.to_vec()),
-        Value::Range(r) => Some(ctx.materialize_range(span, r)?),
+    let items: Vec<Value> = match value {
+        Value::Array(a) if kind == ListKind::Range || !a.is_iterator() => return Ok(Some(a.to_vec())),
+        Value::Array(a) => a.to_vec(),
+        Value::Range(r) => ctx.materialize_range(span, r)?,
         Value::Object(o) if kind == ListKind::Array => {
-            Some(o.entries().into_iter().map(|(key, value)| ctx.new_pair(key, value)).collect())
+            o.entries().into_iter().map(|(key, value)| ctx.new_pair(key, value)).collect()
         }
-        _ => None,
-    })
+        _ => return Ok(None),
+    };
+    if kind == ListKind::Array {
+        step_items(ctx, span, items.len() as u64)?;
+    }
+    Ok(Some(items))
 }
 
-/// Counts `items` produced by a lazy sequence against the loop budget.
-fn step_items(ctx: &mut Context<'_>, span: Span, items: u64) -> Result<()> {
+/// Counts `items` visited by a list operation against the loop budget.
+pub(crate) fn step_items(ctx: &mut Context<'_>, span: Span, items: u64) -> Result<()> {
     ctx.enter_loop_scope();
     let step = ctx.step_loop_internal(span, items);
     ctx.exit_loop_scope();
@@ -369,8 +360,13 @@ fn list_op(
     let Some(kind) = list_kind(&left).or_else(|| list_kind(&right)) else {
         return others(ctx, span, op, left, right);
     };
-    let left_items = list_items(ctx, span, kind, &left)?;
-    let right_items = list_items(ctx, span, kind, &right)?;
+    // an operand that is an item, not a list, is left alone
+    let left_items = if op == ShiftRight { None } else { list_items(ctx, left_span, kind, &left)? };
+    let right_items = if matches!(op, ShiftLeft | Divide | DivideRound | Modulus) {
+        None
+    } else {
+        list_items(ctx, right_span, kind, &right)?
+    };
     let mut modifier: i64 = 0;
     let mut int_span = left_span;
     let mut error_span = span;
@@ -456,9 +452,7 @@ fn list_op(
                     format!("The operator `{}` requires array operands.", op.as_str()),
                 ));
             };
-            if lazy {
-                step_items(ctx, span, (l.len() + r.len()) as u64)?;
-            }
+            step_items(ctx, span, (l.len() + r.len()) as u64)?;
             let mut out: Vec<Value> = Vec::new();
             if op == BinaryOr {
                 for v in l.into_iter().chain(r) {
@@ -479,6 +473,8 @@ fn list_op(
             let (Some(mut l), Some(r)) = (left_items, right_items) else {
                 return Err(RuntimeError::new(span, "The operator `+` requires array operands."));
             };
+            // The reference engine counts the items of `array + list` when they
+            // are read, so a result that is never read costs nothing.
             if lazy {
                 step_items(ctx, span, (l.len() + r.len()) as u64)?;
             }
@@ -493,10 +489,12 @@ fn list_op(
                     format!("The operator `{}` requires array operands.", op.as_str()),
                 ));
             };
-            if lazy {
-                step_items(ctx, span, (l.len() + r.len()) as u64)?;
-            }
-            compare_arrays(ctx, span, op, &l, &r).map(Value::Bool)
+            // copying lazy operands and comparing them share one budget
+            ctx.enter_loop_scope();
+            let copied = if lazy { ctx.step_loop_internal(span, (l.len() + r.len()) as u64) } else { Ok(()) };
+            let result = copied.and_then(|()| compare_arrays(ctx, span, op, &l, &r));
+            ctx.exit_loop_scope();
+            result.map(Value::Bool)
         }
         Multiply => {
             let Some(items) = left_items.or(right_items) else {
@@ -541,9 +539,8 @@ fn list_op(
             } else {
                 items.len() / modifier as usize
             };
-            if lazy {
-                step_items(ctx, span, items.len().min(keep.saturating_add(1)) as u64)?;
-            }
+            let visited = if lazy { items.len().min(keep.saturating_add(1)) } else { keep };
+            step_items(ctx, span, visited as u64)?;
             result(ctx, items.into_iter().take(keep).collect(), lazy)
         }
         Modulus => {
@@ -553,9 +550,7 @@ fn list_op(
             if modifier == 0 {
                 return Err(RuntimeError::new(int_span, "Cannot divide by 0"));
             }
-            if lazy {
-                step_items(ctx, span, items.len() as u64)?;
-            }
+            step_items(ctx, span, items.len() as u64)?;
             let out: Vec<Value> =
                 items.into_iter().enumerate().filter(|(i, _)| (*i as i64) % modifier == 0).map(|(_, v)| v).collect();
             result(ctx, out, lazy)
@@ -564,9 +559,7 @@ fn list_op(
             let Some(mut items) = left_items else {
                 return Err(RuntimeError::new(left_span, "Expecting an array for the left argument."));
             };
-            if lazy {
-                step_items(ctx, span, items.len() as u64)?;
-            }
+            step_items(ctx, span, items.len() as u64 + u64::from(!lazy))?;
             items.push(right);
             result(ctx, items, lazy)
         }
@@ -574,9 +567,7 @@ fn list_op(
             let Some(items) = right_items else {
                 return Err(RuntimeError::new(right_span, "Expecting an array for the right argument."));
             };
-            if lazy {
-                step_items(ctx, span, items.len() as u64)?;
-            }
+            step_items(ctx, span, items.len() as u64 + u64::from(!lazy))?;
             let mut out = vec![left];
             out.extend(items);
             result(ctx, out, lazy)
@@ -920,13 +911,16 @@ fn check_bits(span: Span, op: BinaryOp, value: BigInt) -> Result<BigInt> {
     Ok(value)
 }
 
-fn shift_amount(span: Span, shift: &BigInt) -> Result<i64> {
+fn shift_amount(ctx: &mut Context<'_>, span: Span, shift: &BigInt) -> Result<i64> {
     match shift.to_i64() {
         Some(s) if s.abs() <= MAX_SHIFT => Ok(s),
-        _ => Err(RuntimeError::limit(
-            span,
-            format!("Shift amount `{shift}` exceeds maximum supported magnitude `{MAX_SHIFT}`."),
-        )),
+        _ => {
+            let shown = display_for_error(ctx, &Value::from_bigint(shift.clone()));
+            Err(RuntimeError::limit(
+                span,
+                format!("Shift amount `{shown}` exceeds maximum supported magnitude `{MAX_SHIFT}`."),
+            ))
+        }
     }
 }
 
@@ -967,14 +961,17 @@ fn integer_op(ctx: &mut Context<'_>, span: Span, op: BinaryOp, l: BigInt, r: Big
             fit(&l % &r)
         }
         ShiftLeft => {
-            let s = shift_amount(span, &r)?;
-            if s > 0 && bit_length(&l) + s as u64 > MAX_BIGINT_BITS {
+            let s = shift_amount(ctx, span, &r)?;
+            if s > 0 && !l.is_zero() && bit_length(&l) + s as u64 > MAX_BIGINT_BITS {
                 return Err(too_large(span, op));
             }
             fit(shift(&l, s, true))
         }
         ShiftRight => {
-            let s = shift_amount(span, &r)?;
+            let s = shift_amount(ctx, span, &r)?;
+            if s < 0 && !l.is_zero() && bit_length(&l) + s.unsigned_abs() > MAX_BIGINT_BITS {
+                return Err(too_large(span, op));
+            }
             fit(shift(&l, s, false))
         }
         Power => {

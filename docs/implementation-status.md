@@ -1,9 +1,9 @@
 # Implementation status
 
-Last updated: 2026-12-24. Covers **Phases 0–5** and **HTML mode**
+Last updated: 2026-12-27. Covers **Phases 0–5** and **HTML mode**
 (ADR 0019, including Addendum A1–A4; see
 [implementation-roadmap.md](implementation-roadmap.md)). The reference
-engine is Scriban **7.6.1**, commit `6e278bc7`.
+engine is Scriban **7.7.0**, commit `f6b75dec`.
 
 ## Summary
 
@@ -12,12 +12,12 @@ crates. Every item below that claims compatibility is checked by automated
 tests against Scriban's own fixtures, its documentation examples, or
 answers recorded from Scriban itself.
 
-| Verified against Scriban 7.6.1 | Result |
+| Verified against Scriban 7.7.0 | Result |
 |---|---|
 | Upstream fixtures, supported categories | **149 / 149** |
 | Upstream fixtures not run | 18 Liquid (Phase 7), 2 .NET AST-visualizer; reported by each test run and pinned, so a new skip fails |
-| Builtin documentation examples | **117 / 117** (random-output examples excluded) |
-| Differential cases, byte-identical (value, type, output or error message) | **20,727 / 20,921** (99.07%) |
+| Builtin documentation examples | **118 / 118** (random-output examples excluded) |
+| Differential cases, byte-identical (value, type, output or error message) | **20,777 / 20,971** (99.07%) |
 | Differential cases that differ | 194, all intentional and documented (ADR 0007) |
 
 Detailed numbers: [compatibility-report.md](compatibility-report.md), which
@@ -35,7 +35,7 @@ Feature-level status: [compatibility-matrix.md](compatibility-matrix.md).
 | `scribra-html` | HTML mode (ADR 0019): span-preserving tokenizer, light element tree, compiler to the AST with `Escape` nodes, `sb-*`/`data-sb-*` directives, directive catalog | Complete for the first version; components and typed models (A5) are phase 2 |
 | `scribra-cli` | `scribra check` (text or JSON diagnostics, exit status 0/1/2) and `scribra gen-editor-data` (VS Code custom data, JetBrains web-types) | Complete for Addendum A1 and A4 |
 | `scribra-tests` | compatibility, differential, security and integration suites; `differential-golden` and `compat-report` bins | Complete |
-| `tools/scriban-oracle` | .NET 10 program that runs Scriban 7.6.1 (dev/test only) | Complete |
+| `tools/scriban-oracle` | .NET 10 program that runs Scriban 7.7.0 (dev/test only) | Complete |
 | `fuzz/` | cargo-fuzz targets: `lexer`, `parser`, `template_render`, `script_eval`, `expression_eval`, `html_compile` | Complete |
 
 ## Decisions recorded
@@ -51,7 +51,7 @@ autonomously during implementation:
 | `day_of_week` is numeric and `kind` is a string (no .NET enums) | ADR 0007, 0013 |
 | Dates are local times in a UTC zone (`+00:00`, MinValue unspecified) | ADR 0013 |
 | Per-render copy of the `date` namespace (`date.format` assignable) | ADR 0013 |
-| ICU-like culture fallback over a small culture table | ADR 0013 |
+| Culture names checked against the .NET 10 list; language fallback over a small culture table | ADR 0013 |
 | In-house tick-based calendar replaces chrono (RUSTSEC-2026-0543) | ADR 0017 |
 | Linear-time `regex` crate; .NET-only constructs rejected | ADR 0012 |
 | Nullable-parameter model reproducing .NET null-argument errors | ADR 0010 |

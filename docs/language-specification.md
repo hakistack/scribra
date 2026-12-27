@@ -1,14 +1,14 @@
 # Language specification
 
 This document specifies the template and scripting language **as implemented
-by Scribra**. The language is Scriban 7.6.1's; where this document and the
+by Scribra**. The language is Scriban 7.7.0's; where this document and the
 code disagree, the code (`crates/scribra-syntax`, `crates/scribra-runtime`)
 wins and this document is a bug. Evaluation rules (numeric promotion,
 conversions, formatting) are in [runtime-semantics.md](runtime-semantics.md).
 
 Compatibility is measured, not assumed: 149/149 supported upstream fixtures,
-117/117 builtin documentation examples and 20722/20916 differential cases
-match Scriban 7.6.1, with the 194 remaining cases documented as intentional
+118/118 builtin documentation examples and 20777/20971 differential cases
+match Scriban 7.7.0, with the 194 remaining cases documented as intentional
 divergences (see [compatibility-report.md](compatibility-report.md) and ADR
 0007).
 

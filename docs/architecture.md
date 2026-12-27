@@ -1,7 +1,7 @@
 # Architecture
 
 Scribra is a Rust (edition 2024, MSRV 1.88; ADR 0018) reimplementation of the
-[Scriban](https://github.com/scriban/scriban) 7.6.1 template and scripting
+[Scriban](https://github.com/scriban/scriban) 7.7.0 template and scripting
 language. This document describes how the code is organized, how a template
 travels from source text to rendered output, and where the sandbox and
 resource limits are enforced.
@@ -22,9 +22,9 @@ The numbers below come from the automated report
 - 149/149 supported upstream fixtures (`src/Scriban.Tests/TestFiles`) pass.
   The 20 fixtures that are not run are the 18 Liquid fixtures and 2 .NET AST
   visualizer fixtures.
-- 117/117 builtin documentation examples (`site/docs/builtins/*.md`) pass
+- 118/118 builtin documentation examples (`site/docs/builtins/*.md`) pass
   (examples using `math.uuid` and `math.random` are excluded).
-- 20722/20916 differential cases produce output identical to Scriban 7.6.1.
+- 20777/20971 differential cases produce output identical to Scriban 7.7.0.
   The remaining 194 cases are documented intentional divergences
   (`tests/differential/known-divergences.toml`, ADR 0007): type names (`int`
   vs `long` for `-2147483648`), characters modeled as one-character strings,
@@ -44,7 +44,7 @@ crates/
   scribra/                    public facade: Engine, Template, Script, Expression
 tests/                        scribra-tests crate (publish = false)
 tools/
-  scriban-oracle/             .NET 10 console app running Scriban 7.6.1 (dev only)
+  scriban-oracle/             .NET 10 console app running Scriban 7.7.0 (dev only)
   sync-upstream.sh            vendors the pinned upstream fixtures
 ```
 
@@ -124,7 +124,7 @@ Not published. It holds the suites that need the whole engine:
 
 - `tests/compatibility.rs`: the upstream fixture harness (a port of the
   reference `TestParser.TestFile`) over `tests/compatibility/upstream`
-  (vendored by `tools/sync-upstream.sh`, pinned to tag 7.6.1).
+  (vendored by `tools/sync-upstream.sh`, pinned to tag 7.7.0).
 - `tests/differential.rs`: compares against `tests/differential/golden.jsonl`
   (curated cases in `curated.txt` plus generated operator/precedence cases);
   with `SCRIBRA_ORACLE` set it runs the oracle live.
@@ -138,7 +138,7 @@ Not published. It holds the suites that need the whole engine:
 ### `tools/scriban-oracle`
 
 A development-only .NET 10 console application referencing the `Scriban`
-7.6.1 NuGet package. It reads JSON-lines requests (`id`, `mode`, `source`,
+7.7.0 NuGet package. It reads JSON-lines requests (`id`, `mode`, `source`,
 optional `model`, `templates`, `fixture`, `strict`) on stdin and answers one
 JSON line per request (`ok`, `output`, `value`, `type`, `error`) under the
 invariant culture. The Scribra library never depends on .NET.

@@ -399,16 +399,31 @@ pub fn include_join_function() -> Function {
         let prefix = component(ctx, args, &prefix)?;
         let suffix = component(ctx, args, &suffix)?;
         let mut out = String::new();
-        out.push_str(&prefix);
+        // components and separators can grow the text before it is written
+        let mut units = 0;
+        let mut append = |ctx: &Context<'_>, text: &str| {
+            units += crate::context::utf16_len(text);
+            let limit = ctx.limits.limit_to_string;
+            if limit > 0 && units > limit {
+                return Err(RuntimeError::limit(
+                    span,
+                    format!("The resulting string length exceeds the configured LimitToString `{limit}`."),
+                ));
+            }
+            out.push_str(text);
+            Ok(())
+        };
+        append(ctx, &prefix)?;
         for (i, name) in names.iter().enumerate() {
             let path = resolve(ctx, Some(name), span)?;
             let page = load(ctx, &path, span)?;
-            out.push_str(&render(ctx, &page, args.values().to_vec(), args.named().cloned(), span)?);
-            if !separator.is_empty() && i + 1 < names.len() {
-                out.push_str(&separator);
+            let text = render(ctx, &page, args.values().to_vec(), args.named().cloned(), span)?;
+            append(ctx, &text)?;
+            if i + 1 < names.len() {
+                append(ctx, &separator)?;
             }
         }
-        out.push_str(&suffix);
+        append(ctx, &suffix)?;
         Ok(Value::from(out))
     });
     function.with_effects(Effects::Pure)
@@ -429,26 +444,27 @@ fn resolve(ctx: &mut Context<'_>, name: Option<&str>, span: Span) -> Result<Stri
         Some(n) if !n.is_empty() => n,
         _ => return Err(RuntimeError::new(span, "Include template name cannot be null or empty")),
     };
+    let shown = crate::ops::error_text(name);
     if !ctx.environment().capabilities.include {
         return Err(RuntimeError::with_kind(
             ErrorKind::Permission,
             span,
-            format!("Unable to include <{name}>. Including templates is not allowed by the sandbox."),
+            format!("Unable to include <{shown}>. Including templates is not allowed by the sandbox."),
         ));
     }
     let Some(loader) = AnyLoader::of(ctx.environment()) else {
         return Err(RuntimeError::new(
             span,
-            format!("Unable to include <{name}>. No TemplateLoader registered in TemplateContext.TemplateLoader"),
+            format!("Unable to include <{shown}>. No TemplateLoader registered in TemplateContext.TemplateLoader"),
         ));
     };
     let from = ctx.current_source().name().to_string();
     match loader.resolve(IncludeRequest { name, from: &from }) {
         Ok(Some(path)) => Ok(path),
-        Ok(None) => Err(RuntimeError::new(span, format!("Include template path is null for `{name}"))),
+        Ok(None) => Err(RuntimeError::new(span, format!("Include template path is null for `{shown}"))),
         Err(message) => Err(RuntimeError::new(
             span,
-            format!("Unexpected exception while getting the path for the include name `{name}`. Reason: {message}"),
+            format!("Unexpected exception while getting the path for the include name `{shown}`. Reason: {message}"),
         )),
     }
 }
@@ -461,6 +477,7 @@ fn load(ctx: &mut Context<'_>, path: &str, span: Span) -> Result<Arc<Page>> {
         return Ok(page);
     }
     let env = ctx.environment().clone();
+    let shown = crate::ops::error_text(path);
     match load_page(&env, path, &mut ContextWaiter { ctx, span }) {
         Ok((page, keep)) => {
             if keep {
@@ -473,11 +490,11 @@ fn load(ctx: &mut Context<'_>, path: &str, span: Span) -> Result<Arc<Page>> {
         }
         Err(LoadError::AsyncOnly) => Err(RuntimeError::new(span, async_loader_message(path))),
         Err(LoadError::Null) => {
-            Err(RuntimeError::new(span, format!("The result of including `{path}` cannot be null")))
+            Err(RuntimeError::new(span, format!("The result of including `{shown}` cannot be null")))
         }
         Err(LoadError::Loader(message)) => Err(RuntimeError::new(
             span,
-            format!("Unexpected exception while creating template from path `{path}`. Reason: {message}"),
+            format!("Unexpected exception while creating template from path `{shown}`. Reason: {message}"),
         )),
         Err(LoadError::Parse(_, diagnostics)) => Err(RuntimeError::new(
             span,

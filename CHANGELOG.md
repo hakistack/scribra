@@ -6,6 +6,38 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+The reference engine is now Scriban 7.7.0 (0.1.0 followed 7.6.1).
+
+### Added
+
+- `string.raw`, which returns its text unchanged. `auto_escape` still encodes
+  it; `html.raw` is the function that writes markup (ADR 0028).
+- `object.format` with a culture formats the numbers and dates inside an
+  object in that culture.
+
+### Changed
+
+- **Cultures**: only the names .NET installs are accepted. `iv`, `fr_FR`
+  and unknown names such as `xx` now fail; use `""` for the invariant
+  culture.
+- **Integers**: the largest shift is 65,536 and the largest integer has 65,600
+  bits (both were about one million). Integer literals over the limit are
+  parse errors.
+- **Loops**: `limit: 0` visits nothing. The items that `offset` skips and
+  `reversed` buffers count toward the loop limit. Changing an array while a
+  loop with `offset` or `limit` reads it fails, as it already did without
+  them.
+- **Loop limit**: array operators, `^` argument expansion, `array.sort` paths,
+  `string.split`, `regex.matches` and `regex.split` count the items they
+  visit.
+- **String limit**: concatenation, interpolation, `include_join` and
+  `string.truncatewords` fail when the result exceeds `limit_to_string`.
+- **Errors**: messages quote values as templates print them, cut to 256
+  characters. `object.eval` and `object.eval_template` pass limit, timeout and
+  cancellation errors through unchanged, located in `<input>`.
+- Inside `? :`, the operand of a unary operator no longer takes
+  `name: value` as a named argument, so `x ? -y : z` parses.
+
 ## [0.1.0] - 2026-12-26
 
 First release on crates.io.

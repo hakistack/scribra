@@ -4,7 +4,7 @@
 //! return eagerly built arrays flagged as iterators (typed `range` /
 //! `iterator`); callbacks run in order while building the result.
 
-use scribra_runtime::{Args, Context, Function, Object, ParamKind, Result, Span, Value};
+use scribra_runtime::{Args, Context, Function, Object, ParamKind, Result, RuntimeError, Span, Value};
 
 use crate::util::{
     EqKey, Ns, array, count_items, display, dotnet_equals, enumerate, fail, int_arg, iterator, opt, opt_str, req,
@@ -41,13 +41,28 @@ fn member(ctx: &mut Context<'_>, item: &Value, name: &str, span: Span) -> Result
     }
 }
 
-fn sort_value(ctx: &mut Context<'_>, item: &Value, name: &str, span: Span) -> Result<Value> {
+/// The sort key of `item`: the member `name`, or the path it spells. The
+/// first path of a sort is checked and counted (`path_checked`).
+fn sort_value(ctx: &mut Context<'_>, item: &Value, name: &str, span: Span, path_checked: &mut bool) -> Result<Value> {
     if let Some(v) = member(ctx, item, name, span)? {
         return Ok(v);
     }
     if name.contains('.') {
+        if !std::mem::replace(path_checked, true) {
+            let limit = ctx.limits.object_recursion_limit as usize;
+            for (i, _) in name.split('.').enumerate() {
+                if limit > 0 && i >= limit {
+                    return Err(RuntimeError::limit(
+                        span,
+                        format!("Sort member path exceeds ObjectRecursionLimit `{limit}`."),
+                    ));
+                }
+                step(ctx, span)?;
+            }
+        }
         let mut current = item.clone();
         for part in name.split('.') {
+            step(ctx, span)?;
             match member(ctx, &current, part, span)? {
                 Some(v) => current = v,
                 None => return Ok(Value::Null),
@@ -78,6 +93,46 @@ fn format_i64_slice(value: i64, buf: &mut [u8; 20]) -> &str {
         buf[start] = b'-';
     }
     std::str::from_utf8(&buf[start..]).unwrap_or_default()
+}
+
+fn sort(ctx: &mut Context<'_>, args: &mut Args) -> Result<Value> {
+    let list = args.take(0);
+    let member_val = args.take(1);
+    let span = args.span();
+    let mut values = match &list {
+        Value::Null => return Ok(iterator(ctx, Vec::new())),
+        Value::Array(_) | Value::Range(_) | Value::String(_) | Value::Object(_) => enumerate(ctx, span, &list)?,
+        other => return Ok(array(ctx, vec![other.clone()])),
+    };
+    if values.is_empty() {
+        return Ok(array(ctx, Vec::new()));
+    }
+    let member_name = opt_str(&member_val).unwrap_or("");
+    if member_name.is_empty() {
+        if !sortable(&values) {
+            return Err(fail(args, "Failed to compare two elements in the array."));
+        }
+        values.sort_by(|a, b| sort_compare(a, b).unwrap_or(std::cmp::Ordering::Equal));
+        return Ok(array(ctx, values));
+    }
+    let mut keys = Vec::with_capacity(values.len());
+    let mut path_checked = !member_name.contains('.');
+    for value in &values {
+        step(ctx, span)?;
+        keys.push(sort_value(ctx, value, member_name, span, &mut path_checked)?);
+    }
+    // The reference engine reports only the outer message; the
+    // comparison failure ("Object must be of type X.") is its inner
+    // exception, which users do not see. The keys are checked before
+    // sorting: a comparator that fails on some pairs is not a total
+    // order, which `sort_by` may answer with a panic.
+    if !sortable(&keys) {
+        return Err(fail(args, "Failed to compare two elements in the array."));
+    }
+    let mut order: Vec<usize> = (0..values.len()).collect();
+    order.sort_by(|&a, &b| sort_compare(&keys[a], &keys[b]).unwrap_or(std::cmp::Ordering::Equal));
+    let sorted: Vec<Value> = order.into_iter().map(|i| std::mem::take(&mut values[i])).collect();
+    Ok(array(ctx, sorted))
 }
 
 pub(crate) fn namespace() -> Object {
@@ -459,41 +514,11 @@ pub(crate) fn namespace() -> Object {
         }))
     });
     ns.add("sort", &[req("list", Any), opt("member", Str, Value::Null)], |ctx, args| {
-        let list = args.take(0);
-        let member_val = args.take(1);
-        let span = args.span();
-        let mut values = match &list {
-            Value::Null => return Ok(iterator(ctx, Vec::new())),
-            Value::Array(_) | Value::Range(_) | Value::String(_) | Value::Object(_) => enumerate(ctx, span, &list)?,
-            other => return Ok(array(ctx, vec![other.clone()])),
-        };
-        if values.is_empty() {
-            return Ok(array(ctx, Vec::new()));
-        }
-        let member_name = opt_str(&member_val).unwrap_or("");
-        if member_name.is_empty() {
-            if !sortable(&values) {
-                return Err(fail(args, "Failed to compare two elements in the array."));
-            }
-            values.sort_by(|a, b| sort_compare(a, b).unwrap_or(std::cmp::Ordering::Equal));
-            return Ok(array(ctx, values));
-        }
-        let mut keys = Vec::with_capacity(values.len());
-        for v in &values {
-            keys.push(sort_value(ctx, v, member_name, span)?);
-        }
-        // The reference engine reports only the outer message; the
-        // comparison failure ("Object must be of type X.") is its inner
-        // exception, which users do not see. The keys are checked before
-        // sorting: a comparator that fails on some pairs is not a total
-        // order, which `sort_by` may answer with a panic.
-        if !sortable(&keys) {
-            return Err(fail(args, "Failed to compare two elements in the array."));
-        }
-        let mut order: Vec<usize> = (0..values.len()).collect();
-        order.sort_by(|&a, &b| sort_compare(&keys[a], &keys[b]).unwrap_or(std::cmp::Ordering::Equal));
-        let sorted: Vec<Value> = order.into_iter().map(|i| std::mem::take(&mut values[i])).collect();
-        Ok(array(ctx, sorted))
+        // reading the items and their keys share one budget
+        ctx.enter_loop_scope();
+        let result = sort(ctx, args);
+        ctx.exit_loop_scope();
+        result
     });
     ns.add("uniq", &[req("list", Enumerable)], |ctx, args| {
         if args.get(0).is_null() {

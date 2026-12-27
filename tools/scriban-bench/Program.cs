@@ -1,4 +1,4 @@
-// Scriban 7.6.1 benchmark harness for Scribra.
+// Scriban 7.7.0 benchmark harness for Scribra.
 //
 // Reads the workload suite exported by:
 //   cargo run -p scribra-benchmarks --release --bin verify -- --export

@@ -68,11 +68,15 @@ pub fn expr_type_name(expr: &Expr) -> &'static str {
 struct Printer {
     out: String,
     expect_space: bool,
+    /// The character that would form another token with the last one
+    /// written: `+` or `-` after a sign.
+    expect_space_before: Option<char>,
 }
 
 impl Printer {
     fn write(&mut self, text: &str) {
-        if self.expect_space && !self.out.ends_with(char::is_whitespace) && !self.out.is_empty() {
+        let joins = self.expect_space_before.take().is_some_and(|c| text.starts_with(c));
+        if (self.expect_space || joins) && !self.out.ends_with(char::is_whitespace) && !self.out.is_empty() {
             self.out.push(' ');
         }
         self.expect_space = false;
@@ -168,11 +172,19 @@ impl Printer {
                 self.write(binary.op.as_str());
                 if subtract {
                     self.expect_space = true;
+                } else if binary.op == BinaryOp::Add {
+                    // `x++y` is an increment
+                    self.expect_space_before = Some('+');
                 }
                 self.expr(&binary.right);
             }
             ExprKind::Unary(unary) => {
                 self.write(unary.op.as_str());
+                self.expect_space_before = match unary.op {
+                    UnaryOp::Negate => Some('-'),
+                    UnaryOp::Plus => Some('+'),
+                    _ => None,
+                };
                 self.expr(&unary.operand);
             }
             ExprKind::IncDec(incdec) => {
@@ -193,6 +205,8 @@ impl Printer {
             ExprKind::Conditional(conditional) => {
                 self.expr(&conditional.condition);
                 self.write("?");
+                // `x?!y` is the `?!` operator
+                self.expect_space = true;
                 self.expr(&conditional.then_value);
                 self.write(":");
                 self.expr(&conditional.else_value);

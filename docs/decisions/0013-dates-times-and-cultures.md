@@ -108,3 +108,13 @@ number and `Kind` as a string, not as .NET enum names.
 Note: code comments in `datefmt.rs` (`'K'` arm) and `object.rs` (JSON date
 writer) refer to this decision as "ADR 0012". This ADR is the one they
 mean.
+
+## Amendment (2026-12-27): culture names
+
+Scriban 7.7.0 accepts only the cultures .NET has installed. `culture::find`
+now does the same: `culture_names.txt` lists the names .NET 10 reports with
+ICU, and their aliases (`zh-CN` for `zh-Hans-CN`, `zh-CHS`, `no`) are
+recognized. Any other name fails with ``Culture `xx` is not supported.``,
+including `iv`, `fr_FR` and `xx`, which Scribra 0.1 accepted. The
+culture data did not change: an accepted culture without data of its own
+still uses the data of its language, or else invariant data.

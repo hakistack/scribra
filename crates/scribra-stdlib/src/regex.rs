@@ -288,6 +288,11 @@ fn expand(compiled: &Compiled, caps: &Captures<'_>, text: &str, replacement: &st
     }
 }
 
+/// UTF-16 length of the text of the groups from the `from`-th on.
+fn captured_units(compiled: &Compiled, caps: &Captures<'_>, from: usize) -> u64 {
+    compiled.order.iter().skip(from).filter_map(|&i| caps.get(i)).map(|m| utf16_len(m.as_str()) as u64).sum()
+}
+
 pub(crate) fn namespace() -> Object {
     let ns = Ns::new("regex");
     ns.add("escape", &[req("pattern", Str)], |ctx, args| {
@@ -311,16 +316,19 @@ pub(crate) fn namespace() -> Object {
         let text = str_or_empty(args.get(0)).to_string();
         let span = args.span();
         let mut all = Vec::new();
+        let mut units = 0;
         ctx.enter_loop_scope();
-        for caps in compiled.regex.captures_iter(&text) {
-            if let Err(e) = ctx.step_loop_internal(span, 1) {
-                ctx.exit_loop_scope();
-                return Err(e);
-            }
+        let result = compiled.regex.captures_iter(&text).try_for_each(|caps| {
+            // one step per group, the whole match included
+            ctx.step_loop_internal(span, compiled.order.len() as u64)?;
+            units += captured_units(&compiled, &caps, 0);
+            verify_len(ctx, args, units)?;
             let items = groups(&compiled, &caps);
             all.push(array(ctx, items));
-        }
+            Ok(())
+        });
         ctx.exit_loop_scope();
+        result?;
         Ok(array(ctx, all))
     });
     ns.add(
@@ -377,12 +385,15 @@ pub(crate) fn namespace() -> Object {
         let text = str_or_empty(args.get(0));
         let mut parts = Vec::new();
         let mut last = 0;
-        for (n, caps) in compiled.regex.captures_iter(text).enumerate() {
-            if n & 0x3ff == 0x3ff {
-                ctx.check_cancelled(args.span())?;
-                ctx.check_collection_size(args.span(), parts.len())?;
-            }
+        let mut units = 0;
+        ctx.enter_loop_scope();
+        let result = compiled.regex.captures_iter(text).try_for_each(|caps| {
+            // one step per part: the text before the match and each group
+            ctx.step_loop_internal(args.span(), compiled.order.len() as u64)?;
+            ctx.check_collection_size(args.span(), parts.len())?;
             let m = caps.get(0).map_or(0..0, |m| m.range());
+            units += utf16_len(&text[last..m.start]) as u64 + captured_units(&compiled, &caps, 1);
+            verify_len(ctx, args, units)?;
             parts.push(Value::from(&text[last..m.start]));
             for &i in compiled.order.iter().skip(1) {
                 if let Some(g) = caps.get(i) {
@@ -390,7 +401,11 @@ pub(crate) fn namespace() -> Object {
                 }
             }
             last = m.end;
-        }
+            Ok(())
+        });
+        ctx.exit_loop_scope();
+        result?;
+        verify_len(ctx, args, units + utf16_len(&text[last..]) as u64)?;
         parts.push(Value::from(&text[last..]));
         ctx.check_collection_size(args.span(), parts.len())?;
         Ok(array(ctx, parts))

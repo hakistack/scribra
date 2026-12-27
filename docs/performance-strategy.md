@@ -80,8 +80,8 @@ The release profile keeps line-level debug info (`[profile.release] debug =
 ## 2. What is measured today
 
 - **Correctness**, automatically: upstream fixtures (149/149 supported pass),
-  builtin documentation examples (117/117), and differential testing
-  against Scriban 7.6.1 (see [compatibility-report.md](compatibility-report.md)).
+  builtin documentation examples (118/118), and differential testing
+  against Scriban 7.7.0 (see [compatibility-report.md](compatibility-report.md)).
 - **Robustness bounds**: `tests/tests/security.rs` asserts that hostile
   templates end within limits, with coarse wall-clock guards (for example a
   `for` over `1..5000000000` with `limit: 5` must finish in under a second).

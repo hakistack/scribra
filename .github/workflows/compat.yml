@@ -1,6 +1,6 @@
 name: Compatibility
 
-# Re-checks Scribra against the live reference engine (Scriban 7.6.1 through
+# Re-checks Scribra against the live reference engine (Scriban 7.7.0 through
 # tools/scriban-oracle) instead of the recorded answers, and regenerates the
 # compatibility report. Fails if any case diverges without being listed in
 # tests/differential/known-divergences.toml, or if the recorded golden file

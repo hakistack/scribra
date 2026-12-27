@@ -1,4 +1,4 @@
-//! Runs the upstream (Scriban 7.6.1) fixtures and builtin documentation
+//! Runs the upstream (Scriban 7.7.0) fixtures and builtin documentation
 //! examples. A fixture listed in `compatibility/known-failures.toml` may
 //! fail; a listed fixture that passes fails the run (the list must shrink).
 //!

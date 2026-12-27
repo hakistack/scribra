@@ -2,10 +2,10 @@
 //!
 //! The reference engine uses .NET `CultureInfo` (ICU data). Scribra ships
 //! the invariant culture (the default of every render) and a few common
-//! cultures. Like ICU, a syntactically valid but unknown culture name falls
-//! back to its language's data, then to the invariant culture; an invalid
-//! name is an error. Culture data beyond this table is a documented
-//! divergence (`docs/compatibility-matrix.md`, ADR 0013).
+//! cultures. Any other culture .NET installs falls back to its language's
+//! data, then to the invariant culture; an unknown name is an error. Culture
+//! data beyond this table is a documented divergence
+//! (`docs/compatibility-matrix.md`, ADR 0013).
 
 /// Formatting data of one culture.
 #[derive(Debug)]
@@ -230,45 +230,42 @@ const INVARIANT_COPY: Culture = Culture {
 
 static ALL: [&Culture; 6] = [&INVARIANT, &EN_US, &EN_GB, &FR_FR, &DE_DE, &ES_ES];
 
-/// Looks up a culture by name (case-insensitive; `""` and `"iv"` are the
-/// invariant culture; a bare language like `en` maps to its main culture).
+/// Names of the cultures .NET 10 installs with ICU
+/// (`CultureInfo.GetCultures(CultureTypes.AllCultures)`), one per line.
+static INSTALLED: &str = include_str!("culture_names.txt");
+
+/// Looks up a culture by name, ignoring case (`""` is the invariant
+/// culture). A name the reference engine does not know is an error; a known
+/// culture without data here uses the data of its language, or else the
+/// invariant data.
 pub(crate) fn find(name: &str) -> Result<&'static Culture, String> {
-    let invalid = || format!("Culture is not supported. (Parameter 'name')\n{name} is an invalid culture identifier.");
-    if !is_valid_name(name) {
-        return Err(invalid());
-    }
-    let lower = name.to_ascii_lowercase().replace('_', "-");
-    let normalized = match lower.as_str() {
-        "" | "iv" | "invariant" => return Ok(&INVARIANT),
-        "en" => "en-us",
-        "fr" => "fr-fr",
-        "de" => "de-de",
-        "es" => "es-es",
-        other => other,
-    };
-    if let Some(culture) = ALL.iter().find(|c| c.name.eq_ignore_ascii_case(normalized)) {
+    if let Some(culture) = ALL.iter().find(|c| c.name.eq_ignore_ascii_case(name)) {
         return Ok(culture);
     }
-    // Well-formed but unknown names resolve like ICU does: to the data of
-    // their language when we have it, otherwise to neutral data (the
-    // invariant culture here; ICU's root locale differs in details).
-    let language = normalized.split('-').next().unwrap_or_default();
-    Ok(ALL.iter().find(|c| c.name.split('-').next() == Some(language)).copied().unwrap_or(&INVARIANT))
+    if !is_known(name) {
+        let shown = scribra_runtime::ops::error_text(name);
+        return Err(format!(
+            "Culture `{shown}` is not supported. (Parameter 'culture')\n{shown} is an invalid culture identifier."
+        ));
+    }
+    let language = |name: &'static str| name.split('-').next().unwrap_or_default();
+    let wanted = name.split('-').next().unwrap_or_default();
+    Ok(ALL.iter().find(|c| language(c.name).eq_ignore_ascii_case(wanted)).copied().unwrap_or(&INVARIANT))
 }
 
-/// .NET's culture-name validation in ICU mode: 2 to 85 characters of ASCII
-/// letters, digits, `-` and at most one `_`, with a 2-8 letter language
-/// subtag.
-fn is_valid_name(name: &str) -> bool {
-    if name.is_empty() {
-        return true;
-    }
-    if name.len() < 2 || name.len() > 85 {
-        return false;
-    }
-    if !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') || name.matches('_').count() > 1 {
-        return false;
-    }
-    let language = name.split(['-', '_']).next().unwrap_or_default();
-    (2..=8).contains(&language.len()) && language.chars().all(|c| c.is_ascii_alphabetic())
+/// Whether the reference engine accepts a culture name: an installed one,
+/// its `<language>-<region>` alias when it also names a script (`zh-CN` for
+/// `zh-Hans-CN`), or a legacy alias.
+fn is_known(name: &str) -> bool {
+    let alias_of = |installed: &str| {
+        let mut parts = installed.splitn(4, '-');
+        match (parts.next(), parts.next(), parts.next(), parts.next()) {
+            (Some(language), Some(script), Some(region), None) if script.len() == 4 => name
+                .split_once('-')
+                .is_some_and(|(l, r)| l.eq_ignore_ascii_case(language) && r.eq_ignore_ascii_case(region)),
+            _ => false,
+        }
+    };
+    ["zh-CHS", "zh-CHT", "no"].iter().any(|n| n.eq_ignore_ascii_case(name))
+        || INSTALLED.lines().any(|n| n.eq_ignore_ascii_case(name) || alias_of(n))
 }

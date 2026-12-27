@@ -1,5 +1,5 @@
 """Builds markdown comparison tables between Scribra (`latency` + `alloc`)
-and Scriban 7.6.1 (`tools/scriban-bench`) from raw output files."""
+and Scriban 7.7.0 (`tools/scriban-bench`) from raw output files."""
 import sys
 
 UNITS = {"ns": 1e-9, "µs": 1e-6, "us": 1e-6, "ms": 1e-3, "s": 1.0}
@@ -91,7 +91,7 @@ def main():
     sn_lat, _ = parse_scriban(f"{raw_dir}/latency-scriban.txt")
     _, sn_conc = parse_scriban(f"{raw_dir}/concurrent-scriban.txt")
 
-    print("## Warm render: Scribra vs Scriban 7.6.1 (.NET 10)\n")
+    print("## Warm render: Scribra vs Scriban 7.7.0 (.NET 10)\n")
     print("| Workload | Scribra p50 | Scriban p50 | Speedup (p50) | Scribra p99 | Scriban p99 | Scribra bytes | Scriban bytes | Bytes ratio |")
     print("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
     ratios = []
@@ -120,7 +120,7 @@ def main():
         )
 
     if sb_conc and sn_conc:
-        print("\n## Concurrent throughput: Scribra vs Scriban 7.6.1\n")
+        print("\n## Concurrent throughput: Scribra vs Scriban 7.7.0\n")
         print("| Workload | Threads | Scribra renders/s | Scribra scaling | Scriban renders/s | Scriban scaling | Speedup | Scribra p99 | Scriban p99 |")
         print("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
         for key, sb in sb_conc.items():

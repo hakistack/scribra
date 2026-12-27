@@ -1,6 +1,6 @@
 # 0007. Value model
 
-- Status: Accepted (amended 2026-12-06: lazy ranges for any bounds, collection versions)
+- Status: Accepted (amended 2026-12-06: lazy ranges for any bounds, collection versions; 2026-12-27: budgets of lazy sequences)
 - Date: 2026-12-06
 
 ## Context
@@ -136,3 +136,20 @@ whole iterated collection before applying `offset`, `limit` and `reversed`.
   `offset`/`limit` on arrays, and a snapshot under `reversed`. The cases are
   verified against the oracle (`tests/differential/curated.txt`, `for-*`).
   The old copy-everything behavior returned results where Scriban fails.
+
+## Amendment (2026-12-27): budgets of lazy sequences
+
+Scriban 7.7.0 counts the items of a lazy sequence (`array.map`, `list + list`,
+...) against `LoopLimit` each time the sequence is read, and refuses more than
+100 sequences nested in each other (`Exceeding maximum range depth limit`),
+because reading them recurses.
+
+Scribra keeps building the sequence once, when the function or operator runs.
+Its items are counted then, except for `array + list`, and later reads cost
+nothing extra. Nothing is nested, so there is no depth limit. Results are
+identical. The difference shows only near the loop limit: a sequence read
+several times can fail in Scriban and pass in Scribra, and one that is built
+and never read can fail in Scribra and pass in Scriban.
+
+Scriban 7.7.0 also stopped reading arrays by index under `offset` and `limit`:
+a change made by the loop body now fails there too, and Scribra does the same.

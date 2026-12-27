@@ -6,7 +6,7 @@ Scribra is delivered in phases. Each phase ends with:
 - updated rows in [compatibility-matrix.md](compatibility-matrix.md).
 
 Compatibility is claimed only for behavior an automated test compares with
-Scriban 7.6.1.
+Scriban 7.7.0.
 
 | Phase | Scope | Status |
 |---|---|---|

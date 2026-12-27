@@ -7,10 +7,10 @@ and error locations. It is derived from the code in
 `interp.rs`, `include.rs`) and checked with small experiments; the syntax is
 in [language-specification.md](language-specification.md).
 
-The rules follow Scriban 7.6.1 (`ScriptBinaryExpression`,
+The rules follow Scriban 7.7.0 (`ScriptBinaryExpression`,
 `ScriptUnaryExpression`, `TemplateContext`). The automated comparison is
-summarized in [compatibility-report.md](compatibility-report.md): 20722 of
-20916 differential cases are identical, and the 194 others are documented
+summarized in [compatibility-report.md](compatibility-report.md): 20777 of
+20971 differential cases are identical, and the 194 others are documented
 intentional divergences (ADR 0007).
 
 ## 1. Binary operators
@@ -58,9 +58,9 @@ computed on big integers and the result is *fitted* back to the smallest
 representation (`Value::Int` when it fits in `i64`, `Value::BigInt`
 otherwise), so it never overflows: `2147483647 + 1` is `2147483648` and
 `9223372036854775807 + 1` is `9223372036854775808`. Results are bounded to
-`MAX_BIGINT_BITS` (1 048 576 + 64 bits); larger results fail with a
+`MAX_BIGINT_BITS` (65 536 + 64 bits); larger results fail with a
 `ResourceLimit` error (`The result of the operator `*` exceeds the maximum
-supported integer magnitude of `1048640` bits.`). Unary minus on a 32-bit
+supported integer magnitude of `65600` bits.`). Unary minus on a 32-bit
 value wraps like .NET `int` (`x = -2147483648; -x` is `-2147483648`).
 
 ### 2.2 Division and modulus
@@ -78,7 +78,7 @@ reads `Value was either too large or too small for a Decimal.`
 
 - `a << n` / `a >> n` on integers are arithmetic shifts on big integers; a
   negative `n` shifts the other way (`1 << -1` is `0`). `|n|` is limited to
-  `MAX_SHIFT` (1 048 576). On floating values `a << n` is `a * 2^n`.
+  `MAX_SHIFT` (65 536). On floating values `a << n` is `a * 2^n`.
 - `a ^ b` (Scientific mode only) on integers with a non-negative exponent
   is exact (`2 ^ 10` is `1024`, bounded by `MAX_BIGINT_BITS`); a negative
   exponent produces a `double` (`2 ^ -1` is `0.5`); on floating values it is
@@ -136,10 +136,13 @@ supported between int and array. Expecting an array for the left argument.`;
 a negative multiplier gives `Integer -1 cannot be negative when multiplying`,
 and `/ 0` or `% 0` gives `Cannot divide by 0`.
 
-Budgets: operations on lazy sequences (and every list multiplication) are
-charged to the loop budget as internal iterations; every result is checked
-against `Limits::max_collection_size`. Element-wise comparisons are bounded
-by `Limits::object_recursion_limit` nesting.
+Budgets: list operators charge the items they visit to the loop budget as
+internal iterations. An array operator also counts the items it copies from
+an operand that is not an array. `array + list` is the exception: as in the
+reference engine it is lazy, and Scribra does not count the later reads
+(ADR 0007). Every result is checked against `Limits::max_collection_size`.
+Element-wise comparisons are bounded by `Limits::object_recursion_limit`
+nesting.
 
 **Ranges.** `a..b` and `a..<b` require integers. Creating a range whose size
 exceeds `Limits::loop_limit` fails immediately (`Range expression exceeds
@@ -232,10 +235,10 @@ Limits apply during conversion:
   also how a self-referencing collection (`a = [1]; a[1] = a; a`) is
   reported.
 
-Values interpolated into **error messages** use .NET `ToString()` style
-instead (`ops::display_for_error`): `True`/`False`, arrays as
-`Scriban.Runtime.ScriptArray`, ranges as `Scriban.Runtime.ScriptRange`,
-dates as `MM/dd/yyyy HH:mm:ss`.
+Values quoted in **error messages** (`ops::display_for_error`) use the same
+text as the output, cut to 256 UTF-16 code units plus `...`. An integer of
+more than 1024 bits shows its size (`<integer (2001 bits)>`), and a value
+that cannot be formatted shows its type (`<array>`).
 
 Assigning `date.format` inside a template changes how dates are written for
 the rest of that render only. Each render gets its own copy of the `date`
@@ -285,34 +288,35 @@ Further rules:
 
 ## 11. Loops and budgets
 
-**What `for` and `tablerow` enumerate.** The reference engine wraps the
-collection in LINQ `Skip(offset)`, then `Reverse()`, then `Take(limit)`
-(`offset` and `limit` apply only when positive). Scribra applies the same
-steps to indices, without copying the collection:
+**What `for` and `tablerow` enumerate.** The reference engine skips `offset`
+items, then reverses, then takes `limit` items. A negative `offset` skips
+nothing and a negative `limit` takes everything; `limit: 0` visits nothing.
+Scribra applies the same steps to indices, without copying the collection:
 
 - **Ranges and strings** are read by index; nothing is materialized, so
   `for i in (1..5000000000) limit: 5` does five iterations of work.
-- **Arrays and objects without options** are enumerated directly, like a
+- **Arrays and objects** are enumerated live, with or without options, like a
   .NET enumerator: if the loop body changes the collection (any array item
   write, even of the same value; adding an object member), moving to the
   next item fails with `Collection was modified; enumeration operation may
   not execute.` at the `for` statement. The check also runs after the last
   item and after `break`. Replacing an existing object member's value is not
   a change, as with a .NET `Dictionary`.
-- **`offset` or `limit` on an array** reads it live by index (LINQ's list
-  partition): changes made by the body are visible and are not an error.
-  On an object, `Skip` and `Take` keep the check, except that `Take` stops
-  without moving on once `limit` items were visited.
+- **`limit`** stops without moving on once its items were visited, so a
+  change made during the last one is not an error.
 - **`reversed`** buffers the selected items when the loop starts, so later
   changes are not visible.
 
-`for.length` is the number of items when the loop starts; `for.last` is
-true when no item follows at the time an item starts.
+`for.last`, `for.length` and `for.rindex` are computed when they are read.
+Reading `for.last` moves on to the next item, so a change made afterwards no
+longer affects that step. The first read of `for.length` or `for.rindex`
+counts the items, one loop step each when the collection has to be walked.
 
 - Each iteration of `for`, `while` and `tablerow` increments a loop
   counter. The counter is reset when an outermost loop starts and is shared
   by every loop nested inside it, including loops in functions called from
-  it, and by internal iterations of builtins and list operators. Exceeding
+  it, by the items that `offset` skips and `reversed` buffers, and by
+  internal iterations of builtins and list operators. Exceeding
   `Limits::loop_limit` (1000) fails with `Exceeding number of iteration limit
   `1000` for loop statement.` (or `for internal iteration.`).
   - `for i in 1..10; for j in 1..100; end; end` fails (1000+ nested

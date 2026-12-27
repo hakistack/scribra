@@ -1,4 +1,4 @@
-# Differential cases where Scribra knowingly differs from Scriban 7.6.1.
+# Differential cases where Scribra knowingly differs from Scriban 7.7.0.
 # Format: "case id" = "reason (see docs/compatibility-matrix.md)"
 # A listed case that starts matching fails the run, so remove it then.
 

@@ -37,8 +37,9 @@ pub const HARD_DEPTH_LIMIT: u32 = 1024;
 /// [`HARD_DEPTH_LIMIT`] bounds it.
 pub const STACK_BUDGET: usize = 1024 * 1024;
 
-/// Maximum exponent accepted in integer literals such as `1e300`.
-const MAX_INTEGER_EXPONENT: u32 = 4096;
+/// Decimal digits of the largest integer of [`MAX_INTEGER_BITS`] bits:
+/// more digits are rejected without converting them.
+const MAX_INTEGER_DIGITS: usize = 19_748;
 
 /// Parser options.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -178,6 +179,14 @@ enum Mode {
     DefaultNoNamedArgument,
     BasicExpression,
     WhenExpression,
+}
+
+impl Mode {
+    /// The operand of a unary operator ends at the `:` of a conditional
+    /// expression; it is parsed in the default mode otherwise.
+    fn unary_operand(self) -> Mode {
+        if self == Mode::DefaultNoNamedArgument { self } else { Mode::Default }
+    }
 }
 
 /// Syntax node kinds used for error wrapping (`Error while parsing <type>:
@@ -1583,8 +1592,8 @@ impl<'a> Parser<'a> {
             TokenKind::OpenBrace => Some(self.parse_object_initializer()?),
             TokenKind::OpenInterpolatedBrace => Some(self.parse_interpolated_expression()?),
             TokenKind::OpenBracket => Some(self.parse_array_initializer()?),
-            TokenKind::DoublePlus | TokenKind::DoubleMinus => Some(self.parse_increment_decrement()?),
-            _ if self.is_starting_as_unary() => Some(self.parse_unary()?),
+            TokenKind::DoublePlus | TokenKind::DoubleMinus => Some(self.parse_increment_decrement(st.mode)?),
+            _ if self.is_starting_as_unary() => Some(self.parse_unary(st.mode)?),
             _ => None,
         };
         match left {
@@ -2114,7 +2123,7 @@ impl<'a> Parser<'a> {
         shared
     }
 
-    fn parse_unary(&mut self) -> PResult<Expr> {
+    fn parse_unary(&mut self, mode: Mode) -> PResult<Expr> {
         let start = self.cur_start();
         let op = match self.kind() {
             TokenKind::Exclamation => UnaryOp::Not,
@@ -2124,18 +2133,18 @@ impl<'a> Parser<'a> {
             _ => UnaryOp::ParametersExpand,
         };
         self.next_token();
-        let operand =
-            self.expect_and_parse_expression(Ctx::new(Node::Unary(op), start), false, 200, None, Mode::Default, true)?;
+        let context = Ctx::new(Node::Unary(op), start);
+        let operand = self.expect_and_parse_expression(context, false, 200, None, mode.unary_operand(), true)?;
         let operand = operand.unwrap_or_else(|| self.error_expr());
         Ok(Expr::new(ExprKind::Unary(Box::new(UnaryExpr { op, operand })), self.span_from(start)))
     }
 
-    fn parse_increment_decrement(&mut self) -> PResult<Expr> {
+    fn parse_increment_decrement(&mut self, mode: Mode) -> PResult<Expr> {
         let start = self.cur_start();
         let increment = self.kind() == TokenKind::DoublePlus;
         self.next_token();
-        let target =
-            self.expect_and_parse_expression(Ctx::new(Node::IncDec, start), false, 210, None, Mode::Default, true)?;
+        let context = Ctx::new(Node::IncDec, start);
+        let target = self.expect_and_parse_expression(context, false, 210, None, mode.unary_operand(), true)?;
         if !target.as_ref().is_some_and(Expr::is_variable_path) {
             self.log_cur(
                 "The operand of an increment or decrement operator must be a variable, property or indexer".to_string(),
@@ -2450,14 +2459,26 @@ impl<'a> Parser<'a> {
         let span = self.cur.span;
         let text = self.cur_text().replace('_', "");
         let literal = match parse_dotnet_integer(&text) {
-            Some(value) => int_literal(value),
-            None => {
+            Ok(value) => self.bounded_integer(value),
+            Err(IntegerError::TooLarge) => self.integer_too_large(),
+            Err(IntegerError::Invalid) => {
                 self.log_cur(format!("Unable to parse the integer {text}"));
                 Literal::Null
             }
         };
         self.next_token();
         Expr::new(ExprKind::Literal(literal), span)
+    }
+
+    fn integer_too_large(&mut self) -> Literal {
+        self.log_cur(format!(
+            "Integer literal exceeds the maximum supported integer magnitude of `{MAX_INTEGER_BITS}` bits."
+        ));
+        Literal::Null
+    }
+
+    fn bounded_integer(&mut self, value: BigInt) -> Literal {
+        if value.bits() > MAX_INTEGER_BITS { self.integer_too_large() } else { int_literal(value) }
     }
 
     fn parse_hexa_integer(&mut self) -> Expr {
@@ -2479,6 +2500,7 @@ impl<'a> Parser<'a> {
                     Literal::Int(value as i64)
                 }
             }
+            _ if text.trim_start_matches('0').len() as u64 > MAX_INTEGER_BITS / 4 => self.integer_too_large(),
             _ => match BigUint::parse_bytes(text.as_bytes(), 16) {
                 Some(magnitude) => {
                     // .NET parses hexadecimal BigIntegers as two's complement.
@@ -2487,7 +2509,7 @@ impl<'a> Parser<'a> {
                     if negative {
                         value -= BigInt::from(1) << (4 * text.len());
                     }
-                    int_literal(value)
+                    self.bounded_integer(value)
                 }
                 None => {
                     self.log_cur(format!("Unable to parse the integer {text}"));
@@ -2517,45 +2539,39 @@ impl<'a> Parser<'a> {
                     text.pop();
                 }
                 let exponent = dot as i32 - 2;
-                let mut number = BigInt::zero();
-                let mut digits = 0i32;
-                for c in text.chars().skip(2) {
-                    if c == '.' {
-                        continue;
-                    }
-                    number <<= 1;
-                    if c != '0' {
-                        number |= BigInt::from(1);
-                    }
-                    digits += 1;
-                }
-                let scale = 2f64.powi(exponent - digits);
-                if is_float {
-                    let n = number.to_f32().unwrap_or(f32::INFINITY);
-                    Literal::Float32(n * scale as f32)
+                let end = dot + 1 + text[dot + 1..].trim_end_matches('0').len();
+                let digits = text[2..end].replace('.', "");
+                let significant = digits.trim_start_matches('0');
+                if significant.len() as u64 > MAX_INTEGER_BITS {
+                    self.integer_too_large()
                 } else {
-                    Literal::Float(number.to_f64().unwrap_or(f64::INFINITY) * scale)
+                    let number = BigUint::parse_bytes(significant.as_bytes(), 2).unwrap_or_default();
+                    // nothing but zeros: not `0 * 2^n`, the scale may overflow
+                    let scale = if number.is_zero() { 0.0 } else { 2f64.powi(exponent - digits.len() as i32) };
+                    if is_float {
+                        Literal::Float32(number.to_f32().unwrap_or(f32::INFINITY) * scale as f32)
+                    } else {
+                        Literal::Float(number.to_f64().unwrap_or(f64::INFINITY) * scale)
+                    }
                 }
             }
             _ => {
-                let mut number = BigInt::zero();
-                for c in text.chars().skip(2) {
-                    number <<= 1;
-                    if c != '0' {
-                        number |= BigInt::from(1);
-                    }
-                }
-                if number <= BigInt::from(u32::MAX) {
-                    let value = number.to_u32().unwrap_or(0);
-                    if unsigned { Literal::Int(i64::from(value)) } else { Literal::Int(i64::from(value as i32)) }
-                } else if number <= BigInt::from(u64::MAX) {
-                    if unsigned {
-                        Literal::BigInt(Arc::new(number))
-                    } else {
-                        Literal::Int(number.to_u64().unwrap_or(0) as i64)
-                    }
+                let digits = text.get(2..).unwrap_or("").trim_start_matches('0');
+                if digits.len() as u64 > MAX_INTEGER_BITS {
+                    self.integer_too_large()
                 } else {
-                    Literal::BigInt(Arc::new(number))
+                    let number = BigUint::parse_bytes(digits.as_bytes(), 2).unwrap_or_default();
+                    match number.to_u64() {
+                        Some(value) if value <= u64::from(u32::MAX) => {
+                            if unsigned {
+                                Literal::Int(value as i64)
+                            } else {
+                                Literal::Int(i64::from(value as u32 as i32))
+                            }
+                        }
+                        Some(value) if !unsigned => Literal::Int(value as i64),
+                        _ => Literal::BigInt(Arc::new(BigInt::from(number))),
+                    }
                 }
             }
         };
@@ -2674,47 +2690,60 @@ fn int_literal(value: BigInt) -> Literal {
     }
 }
 
-/// Parses an integer the way .NET `long.TryParse`/`BigInteger.TryParse` do
-/// with `NumberStyles.Integer | NumberStyles.AllowExponent`.
-fn parse_dotnet_integer(text: &str) -> Option<BigInt> {
-    let text = text.trim();
-    let (negative, body) = match text.as_bytes().first() {
-        Some(b'-') => (true, &text[1..]),
-        Some(b'+') => (false, &text[1..]),
-        _ => (false, text),
+/// Why [`parse_dotnet_integer`] rejects a literal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum IntegerError {
+    Invalid,
+    TooLarge,
+}
+
+/// Parses an unsigned integer the way the reference engine does (.NET
+/// `NumberStyles.Integer | NumberStyles.AllowExponent`). The magnitude is
+/// checked on the text, before any digit is converted: a short `1e999999`
+/// or a very long literal costs nothing.
+fn parse_dotnet_integer(text: &str) -> Result<BigInt, IntegerError> {
+    use IntegerError::{Invalid, TooLarge};
+    let is_digits = |digits: &str| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit());
+    let (mantissa, exponent) = match text.find(['e', 'E']) {
+        Some(index) => (&text[..index], Some(&text[index + 1..])),
+        None => (text, None),
     };
-    let (mantissa, exponent) = match body.find(['e', 'E']) {
-        Some(index) => (&body[..index], Some(&body[index + 1..])),
-        None => (body, None),
-    };
-    if mantissa.is_empty() || !mantissa.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
+    if !is_digits(mantissa) {
+        return Err(Invalid);
     }
-    let mut value = BigInt::parse_bytes(mantissa.as_bytes(), 10)?;
+    let digits = mantissa.trim_start_matches('0');
+    if digits.is_empty() {
+        return Ok(BigInt::zero());
+    }
+    let mut length = digits.len();
+    let (mut kept, mut zeros) = (digits, 0);
     if let Some(exponent) = exponent {
-        let (exp_negative, digits) = match exponent.as_bytes().first() {
+        let (negative, exponent) = match exponent.as_bytes().first() {
             Some(b'-') => (true, &exponent[1..]),
             Some(b'+') => (false, &exponent[1..]),
             _ => (false, exponent),
         };
-        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
-            return None;
+        if !is_digits(exponent) {
+            return Err(Invalid);
         }
-        let exp: u32 = digits.parse().ok().filter(|e| *e <= MAX_INTEGER_EXPONENT)?;
-        let scale = num_traits::pow(BigInt::from(10), exp as usize);
-        if exp_negative {
-            if !(&value % &scale).is_zero() {
-                return None;
+        let exponent = exponent.parse().unwrap_or(usize::MAX);
+        if negative {
+            // exact only when it removes trailing zeros
+            if exponent > digits.len() - digits.trim_end_matches('0').len() {
+                return Err(Invalid);
             }
-            value /= scale;
+            length -= exponent;
+            kept = &digits[..length];
         } else {
-            value *= scale;
+            length = length.saturating_add(exponent);
+            zeros = exponent;
         }
     }
-    if negative {
-        value = -value;
+    if length > MAX_INTEGER_DIGITS {
+        return Err(TooLarge);
     }
-    Some(value)
+    let value = BigInt::parse_bytes(kept.as_bytes(), 10).ok_or(Invalid)?;
+    Ok(value * num_traits::pow(BigInt::from(10), zeros))
 }
 
 /// Parses a decimal (`1.50m`), keeping the scale.
@@ -2818,9 +2847,9 @@ mod tests {
 
     #[test]
     fn integers_follow_dotnet_rules() {
-        assert_eq!(parse_dotnet_integer("1e15"), Some(BigInt::from(1_000_000_000_000_000i64)));
-        assert_eq!(parse_dotnet_integer("100e-2"), Some(BigInt::from(1)));
-        assert_eq!(parse_dotnet_integer("1e-7"), None);
+        assert_eq!(parse_dotnet_integer("1e15"), Ok(BigInt::from(1_000_000_000_000_000i64)));
+        assert_eq!(parse_dotnet_integer("100e-2"), Ok(BigInt::from(1)));
+        assert_eq!(parse_dotnet_integer("1e-7"), Err(IntegerError::Invalid));
     }
 
     #[test]

@@ -24,7 +24,7 @@ use scribra_syntax::ast::*;
 use scribra_syntax::printer::{expr_to_string, expr_type_name};
 use scribra_syntax::{SourceFile, Span};
 
-use crate::context::{Context, Flow, LoopMembers};
+use crate::context::{Context, Flow, LoopMembers, LoopReads};
 use crate::convert;
 use crate::error::{Result, RuntimeError};
 use crate::function::{Args, Function, FunctionKind, ParamKind, Signature, VarParams, literal_to_value};
@@ -559,7 +559,24 @@ impl Context<'_> {
                 }
             }
         }
-        let items = LoopWindow::new(self, source, offset, limit, reversed);
+        let skip = usize::try_from(offset).unwrap_or(0);
+        let take = usize::try_from(limit).ok();
+        let reads = LoopReads {
+            source: iterated,
+            span: stmt_span,
+            total: source.len(),
+            skip,
+            take,
+            reversed,
+            version: if reversed { None } else { source.version() },
+            next: None,
+            length: None,
+        };
+        let hidden = reads.hidden_steps(reads.total);
+        if hidden > 0 {
+            ops::step_items(self, stmt_span, hidden as u64)?;
+        }
+        let items = LoopWindow::new(self, source, skip, take, reversed);
         let count = items.initial_len;
 
         if table_row {
@@ -567,12 +584,17 @@ impl Context<'_> {
         }
         let length = i64::try_from(count).unwrap_or(i64::MAX);
         let state_name = if table_row { "tablerow" } else { "for" };
-        self.set_loop_state(state_name, length);
+        self.set_loop_state(state_name, length, Some(reads));
         let mut loop_result = Value::Null;
         let mut previous: Option<Value> = None;
         let mut entered = false;
         let mut index = 0;
-        while let Some((value, last)) = items.next(self, index) {
+        // the item reading `for.last` moved to: visited as it was then
+        let mut fetched: Option<Value> = None;
+        while let Some((value, last)) = match fetched.take() {
+            Some(value) => Some((value, items.is_last(index))),
+            None => items.next(self, index),
+        } {
             entered = true;
             self.step_loop()?;
             let i = index as i64;
@@ -605,7 +627,13 @@ impl Context<'_> {
             }
             // Moving to the next item fails when the body changed a
             // collection that is enumerated directly (.NET enumerators).
-            let (modified, last) = items.after(index);
+            let (modified, last) = match self.take_loop_next() {
+                Some(next) => {
+                    fetched = next;
+                    (false, fetched.is_none())
+                }
+                None => items.after(index),
+            };
             if modified {
                 return Err(RuntimeError::new(
                     stmt_span,
@@ -630,7 +658,7 @@ impl Context<'_> {
     }
 
     fn eval_while(&mut self, s: &WhileStmt) -> Result<Value> {
-        self.set_loop_state("while", 0);
+        self.set_loop_state("while", 0, None);
         let mut result = Value::Null;
         let mut index: i64 = 0;
         loop {
@@ -980,7 +1008,17 @@ impl Context<'_> {
                 let mut heap: Option<String> = None;
                 let max = self.limits.limit_to_string;
                 let short_ok = self.tostr_level == 0 && (max == 0 || max > 32);
+                let mut units = 0usize;
                 let mut append = |chunk: &str| {
+                    if max > 0 {
+                        units += crate::context::utf16_len(chunk);
+                        if units > max {
+                            return Err(RuntimeError::limit(
+                                expr.span,
+                                format!("Interpolated string exceeds LimitToString `{max}`."),
+                            ));
+                        }
+                    }
                     if let Some(out) = &mut heap {
                         out.push_str(chunk);
                     } else if slen + chunk.len() <= stack.len() {
@@ -992,28 +1030,29 @@ impl Context<'_> {
                         out.push_str(chunk);
                         heap = Some(out);
                     }
+                    Ok(())
                 };
                 for part in parts {
                     let value = self.eval(part, false)?;
                     match &value {
                         Value::Null => {}
-                        Value::String(s) => append(s),
-                        Value::Bool(b) if short_ok => append(if *b { "true" } else { "false" }),
+                        Value::String(s) => append(s)?,
+                        Value::Bool(b) if short_ok => append(if *b { "true" } else { "false" })?,
                         Value::Int(i) if short_ok => {
                             let mut buf = [0u8; 20];
-                            append(crate::context::format_i64(*i, &mut buf));
+                            append(crate::context::format_i64(*i, &mut buf))?;
                         }
                         Value::Double(d) if short_ok => {
                             let mut buf = [0u8; 32];
-                            append(scribra_syntax::numfmt::write_f64(*d, &mut buf));
+                            append(scribra_syntax::numfmt::write_f64(*d, &mut buf))?;
                         }
                         Value::Float(f) if short_ok => {
                             let mut buf = [0u8; 32];
-                            append(scribra_syntax::numfmt::write_f32(*f, &mut buf));
+                            append(scribra_syntax::numfmt::write_f32(*f, &mut buf))?;
                         }
                         other => {
                             let text = self.to_string_or_empty(other)?;
-                            append(&text);
+                            append(&text)?;
                         }
                     }
                 }
@@ -1215,6 +1254,11 @@ impl Context<'_> {
 
     /// [`Self::get_member`] when the path cannot be borrowed.
     fn get_member_slow(&mut self, expr: &Expr, m: &MemberExpr, mode: Mode) -> Result<Value> {
+        if let Some(state) = computed_loop_member(m)
+            && let Some(value) = self.loop_member(state, &m.member, expr.span)?
+        {
+            return Ok(value);
+        }
         let target = self.get_path(&m.target, mode, &mut Pipe::new())?;
         if target.is_null() {
             if self.options.relaxed_target_access || m.optional {
@@ -1265,6 +1309,9 @@ impl Context<'_> {
         if let ExprKind::Member(m) = &expr.kind
             && let ExprKind::Variable(root) = &m.target.kind
         {
+            if computed_loop_member(m).is_some() {
+                return None;
+            }
             let name = &*m.member.name;
             return self
                 .with_variable(root, |scope, value| get_single_member(self, value, name, scope))
@@ -1318,6 +1365,7 @@ impl Context<'_> {
             | Value::Decimal(_) => {
                 if !self.options.relaxed_member_access {
                     let shown = ops::display_for_error(self, target);
+                    let name = ops::error_text(name);
                     return Err(RuntimeError::new(
                         span,
                         format!(
@@ -1394,6 +1442,7 @@ impl Context<'_> {
                     _ => false,
                 };
                 if !ok {
+                    let key = ops::error_text(&key);
                     return Err(RuntimeError::new(
                         i.index.span,
                         format!(
@@ -1519,6 +1568,7 @@ impl Context<'_> {
                     | Value::Float(_)
                     | Value::Decimal(_) => {
                         let shown = ops::display_for_error(self, &object);
+                        let name = ops::error_text(name);
                         return Err(RuntimeError::new(
                             m.member.span,
                             format!(
@@ -1587,6 +1637,11 @@ impl Context<'_> {
         let mut named: Option<Object> = None;
         let mut mask: u32 = 0;
 
+        // All the `^` expansions of a call share one loop budget.
+        let expands = all().any(is_expanded);
+        if expands {
+            self.enter_loop_scope();
+        }
         for (position, argument) in all().enumerate() {
             let mut index = values.len();
             let mut value_expr: &Expr = argument;
@@ -1620,8 +1675,7 @@ impl Context<'_> {
             } else {
                 self.eval_arg(argument)?
             };
-            let expand = matches!(&argument.kind, ExprKind::Unary(u) if u.op == UnaryOp::ParametersExpand);
-            if expand {
+            if is_expanded(argument) {
                 let items = match &value {
                     Value::Array(a) => Some(a.to_vec()),
                     Value::Range(r) => Some(self.materialize_range(argument.span, r)?),
@@ -1630,6 +1684,7 @@ impl Context<'_> {
                 };
                 if let Some(items) = items {
                     for item in items {
+                        self.step_loop_internal(caller.span(), 1)?;
                         if !function.is_script() && var_params == VarParams::None && values.len() >= param_count {
                             return Err(surplus_argument(caller.span(), param_count));
                         }
@@ -1651,6 +1706,9 @@ impl Context<'_> {
             if index < spans.len() {
                 spans[index] = argument.span;
             }
+        }
+        if expands {
+            self.exit_loop_scope();
         }
 
         if var_params != VarParams::Direct && param_count > 0 {
@@ -2161,12 +2219,12 @@ fn relocate_argument_error(function: &Function, args: &Args, error: RuntimeError
     if error.span() != args.span() {
         return error;
     }
-    let Some(name) = error
-        .message()
-        .strip_suffix("')")
-        .and_then(|m| m.rsplit_once("(Parameter '"))
-        .map(|(_, name)| name.to_string())
-    else {
+    let designated = |text: &str| {
+        text.strip_suffix("')").and_then(|m| m.rsplit_once("(Parameter '")).map(|(_, name)| name.to_string())
+    };
+    // .NET appends the invalid value of some exceptions on another line, and
+    // a quoted value may span lines
+    let Some(name) = error.message().lines().find_map(designated) else {
         return error;
     };
     // .NET parameter names are camelCase (`startIndex`); builtins declare
@@ -2183,8 +2241,12 @@ fn relocate_argument_error(function: &Function, args: &Args, error: RuntimeError
 /// A call argument bound by position: neither named (`name: value`) nor
 /// expanded (`args...`).
 fn is_positional(argument: &Expr) -> bool {
-    !matches!(&argument.kind, ExprKind::NamedArg(_))
-        && !matches!(&argument.kind, ExprKind::Unary(u) if u.op == UnaryOp::ParametersExpand)
+    !matches!(&argument.kind, ExprKind::NamedArg(_)) && !is_expanded(argument)
+}
+
+/// An argument whose items are passed one by one (`^args`).
+fn is_expanded(argument: &Expr) -> bool {
+    matches!(&argument.kind, ExprKind::Unary(u) if u.op == UnaryOp::ParametersExpand)
 }
 
 fn check_non_null(function: &Function, signature: &Signature, values: &[Value], span: Span) -> Result<()> {
@@ -2268,13 +2330,11 @@ fn pair_value(ctx: &mut Context<'_>, key: Arc<str>, value: Value) -> Value {
 }
 
 /// A loop source with `offset`, `reversed` and `limit` applied the way the
-/// reference engine applies them, by wrapping the collection in LINQ
-/// `Skip`, `Reverse` and `Take`:
+/// reference engine applies them, by wrapping the collection in iterators
+/// that skip, reverse and take:
 ///
-/// - with no option, arrays and objects are enumerated directly, so
-///   changing them in the loop body makes the next step fail;
-/// - `offset` and `limit` read an array live by index (LINQ's list
-///   partition) without that check; objects keep it;
+/// - arrays and objects are enumerated live, so changing them in the loop
+///   body makes the next step fail;
 /// - `reversed` buffers the selected items when the loop starts.
 ///
 /// Nothing is copied up front beyond what `reversed` buffers: ranges
@@ -2282,7 +2342,7 @@ fn pair_value(ctx: &mut Context<'_>, key: Arc<str>, value: Value) -> Value {
 /// five steps of work.
 struct LoopWindow {
     items: LoopItems,
-    /// Number of items when the loop starts (`for.length`).
+    /// Number of items when the loop starts.
     initial_len: usize,
 }
 
@@ -2296,9 +2356,7 @@ enum LoopItems {
 }
 
 impl LoopWindow {
-    fn new(ctx: &mut Context<'_>, source: LoopSource, offset: i64, limit: i64, reversed: bool) -> Self {
-        let skip = usize::try_from(offset.max(0)).unwrap_or(usize::MAX);
-        let take = (limit > 0).then(|| usize::try_from(limit).unwrap_or(usize::MAX));
+    fn new(ctx: &mut Context<'_>, source: LoopSource, skip: usize, take: Option<usize>, reversed: bool) -> Self {
         let total = source.len();
         let remaining = total.saturating_sub(skip);
         let initial_len = take.map_or(remaining, |t| t.min(remaining));
@@ -2324,10 +2382,7 @@ impl LoopWindow {
                 LoopItems::Buffer(items)
             }
             source => {
-                // Arrays are only checked when enumerated directly; objects
-                // are never a list, so `Skip`/`Take` still enumerate them.
-                let checked = matches!(source, LoopSource::Object(_)) || (skip == 0 && take.is_none());
-                let version = if checked { source.version() } else { None };
+                let version = source.version();
                 LoopItems::Live { source, skip, take, version }
             }
         };
@@ -2431,6 +2486,17 @@ fn final_callee(e: &Expr) -> Option<&Expr> {
         ExprKind::Call(c) => Some(&c.target),
         ExprKind::Nested(inner) => final_callee(inner),
         ExprKind::Variable(_) | ExprKind::Member(_) => Some(e),
+        _ => None,
+    }
+}
+
+/// The loop state (`for`, `tablerow`) `m` reads directly when the member is
+/// one that is computed when read ([`Context::loop_member`]).
+fn computed_loop_member(m: &MemberExpr) -> Option<&str> {
+    match (&*m.member.name, &m.target.kind) {
+        ("last" | "length" | "rindex", ExprKind::Variable(v)) if matches!(&*v.name, "for" | "tablerow") => {
+            Some(&v.name)
+        }
         _ => None,
     }
 }

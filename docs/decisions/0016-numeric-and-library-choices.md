@@ -110,3 +110,10 @@ Negative:
 - `math.uuid` output differs in randomness source only, not in format.
   Random builtins are excluded from documentation-example comparison
   because their output is non-deterministic in both engines.
+
+## Amendment (2026-12-27): integer size
+
+Scriban 7.7.0 lowered the largest shift from 1,048,576 to 65,536, and the
+largest integer to 65,536 + 64 bits. It also applies the limit to integer
+literals, which fail to parse instead of being converted first. `MAX_SHIFT`,
+`MAX_BIGINT_BITS` and the parser follow it.

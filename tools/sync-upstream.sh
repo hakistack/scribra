@@ -8,7 +8,7 @@
 # commit are recorded next to them.
 set -euo pipefail
 
-TAG="7.6.1"
+TAG="7.7.0"
 REPO="https://github.com/scriban/scriban.git"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DEST="$ROOT/tests/compatibility/upstream"

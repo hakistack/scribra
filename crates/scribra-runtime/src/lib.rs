@@ -27,7 +27,7 @@ pub mod task;
 pub mod time;
 pub mod value;
 
-pub use context::{Clock, Context, DateFormatter, Environment, Flow};
+pub use context::{Clock, Context, DateFormatter, Environment, Flow, ScalarFormatter};
 pub use error::{ErrorKind, Result, RuntimeError};
 pub use function::{
     Args, Effects, FromValue, Function, IntoAsyncFunction, IntoFunction, IntoResult, ParamInfo, ParamKind, Signature,

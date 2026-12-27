@@ -442,6 +442,11 @@ pub(crate) fn namespace() -> Object {
 
 /// Formats a date written to the output with the render's `date.format`.
 pub(crate) fn format_for_output(ctx: &mut Context<'_>, date: DateTime) -> Result<String> {
+    format_in_culture(ctx, date, &culture::INVARIANT)
+}
+
+/// [`format_for_output`] with the names of `culture`.
+pub(crate) fn format_in_culture(ctx: &mut Context<'_>, date: DateTime, culture: &'static Culture) -> Result<String> {
     let format = current_format(ctx);
-    strftime(ctx, None, date, &format, &culture::INVARIANT)
+    strftime(ctx, None, date, &format, culture)
 }

@@ -26,7 +26,7 @@ cargo doc --workspace --all-features --no-deps
 
 ## Compatibility rules
 
-- Scriban **7.6.1** is the reference. A behavior is "compatible" only when an
+- Scriban **7.7.0** is the reference. A behavior is "compatible" only when an
   automated test compares it with the reference: an upstream fixture
   (`tests/compatibility`), a builtin documentation example, or a
   differential case recorded from the oracle (`tests/differential`).
@@ -41,7 +41,7 @@ cargo doc --workspace --all-features --no-deps
 ## The reference oracle
 
 `tools/scriban-oracle` is a small .NET program that evaluates cases with
-Scriban 7.6.1. Recorded answers live in `tests/differential/golden.jsonl`, so
+Scriban 7.7.0. Recorded answers live in `tests/differential/golden.jsonl`, so
 CI runs without .NET. To add differential cases:
 
 ```sh

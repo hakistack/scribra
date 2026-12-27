@@ -41,6 +41,10 @@ use crate::value::{Array, Object, Range, Value, WeakCollection};
 /// honors `date.format`).
 pub type DateFormatter = dyn Fn(&mut Context<'_>, DateTime) -> Result<String> + Send + Sync;
 
+/// Formats the numbers and dates of a value (see [`Context::to_string_with`]);
+/// `None` for the values it leaves to the default conversion.
+pub type ScalarFormatter = dyn Fn(&mut Context<'_>, &Value) -> Result<Option<String>> + Send + Sync;
+
 /// Returns the current time for `date.now`.
 pub type Clock = dyn Fn() -> DateTime + Send + Sync;
 
@@ -209,6 +213,62 @@ struct LoopState {
     /// [`Object::overwrite_at`].
     shape: Option<u64>,
     read: bool,
+    /// The current iteration, for [`Context::loop_member`].
+    current: Option<LoopMembers>,
+    reads: Option<LoopReads>,
+}
+
+/// How a `for` or `tablerow` loop enumerates its collection, for the
+/// members the reference engine computes when they are read: `last` moves
+/// the enumerator, `length` and `rindex` count the items, once per loop.
+#[derive(Debug)]
+pub(crate) struct LoopReads {
+    pub(crate) source: Value,
+    /// The loop statement.
+    pub(crate) span: Span,
+    /// Items of the source when the loop started.
+    pub(crate) total: usize,
+    pub(crate) skip: usize,
+    pub(crate) take: Option<usize>,
+    pub(crate) reversed: bool,
+    /// The source's version when the loop started, when a change makes
+    /// moving to the next item fail.
+    pub(crate) version: Option<u64>,
+    /// The item after the current one, once `last` fetched it.
+    pub(crate) next: Option<Option<Value>>,
+    /// The length, once counted.
+    pub(crate) length: Option<i64>,
+}
+
+impl LoopReads {
+    /// Loop steps for the items `offset` and `reversed` visit before the
+    /// first one the loop gets, of a source of `total` items.
+    pub(crate) fn hidden_steps(&self, total: usize) -> usize {
+        match (self.take, self.reversed) {
+            (Some(0), _) => 0,
+            (_, true) => total,
+            (_, false) => self.skip.min(total),
+        }
+    }
+
+    /// Counts the items the loop visits on the source as it is now. The
+    /// reference engine enumerates it again, one loop step per item, unless
+    /// it is a collection that knows its size.
+    fn count(&self, ctx: &mut Context<'_>, span: Span) -> Result<usize> {
+        let total = match &self.source {
+            Value::Array(a) => a.len(),
+            Value::Object(o) => o.len(),
+            _ => self.total,
+        };
+        let remaining = total.saturating_sub(self.skip);
+        let length = self.take.map_or(remaining, |t| t.min(remaining));
+        let direct = self.skip == 0 && !self.reversed && self.take.is_none();
+        if !direct || matches!(self.source, Value::Range(_)) {
+            crate::ops::step_items(ctx, self.span, self.hidden_steps(total) as u64)?;
+            crate::ops::step_items(ctx, span, length as u64)?;
+        }
+        Ok(length)
+    }
 }
 
 /// The members a loop iteration sets on its state object, kept as plain
@@ -535,6 +595,8 @@ pub struct Context<'o> {
 
     pub(crate) tostr_level: u32,
     tostr_len: usize,
+    /// Set while [`Context::to_string_with`] converts a value.
+    scalar_formatter: Option<Arc<ScalarFormatter>>,
     compare_level: u32,
 
     pub(crate) source: SourceFile,
@@ -712,6 +774,7 @@ impl<'o> Context<'o> {
             output_ellipsis: false,
             tostr_level: 0,
             tostr_len: 0,
+            scalar_formatter: None,
             compare_level: 0,
             source: placeholder.clone(),
             spare_source: Some(placeholder),
@@ -1345,7 +1408,7 @@ impl<'o> Context<'o> {
 
     /// One iteration of a template loop.
     pub(crate) fn step_loop(&mut self) -> Result<()> {
-        self.loop_step += 1;
+        self.loop_step = self.loop_step.saturating_add(1);
         let limit = self.limits.loop_limit;
         if limit != 0 && self.loop_step > limit {
             let span = self.loops.last().map_or(Span::default(), |l| l.span);
@@ -1852,10 +1915,18 @@ impl<'o> Context<'o> {
 
     /// Sets the loop state (`for`, `tablerow`, `while`) on the innermost loop
     /// store lazily: no `Object` is allocated until the template reads it.
-    pub(crate) fn set_loop_state(&mut self, name: &'static str, length: i64) {
+    pub(crate) fn set_loop_state(&mut self, name: &'static str, length: i64, reads: Option<LoopReads>) {
         if let Some(store) = self.current_loop_store() {
-            *store.state.get_mut() =
-                Some(LoopState { name, length, object: None, pending: None, shape: None, read: false });
+            *store.state.get_mut() = Some(LoopState {
+                name,
+                length,
+                object: None,
+                pending: None,
+                shape: None,
+                read: false,
+                current: None,
+                reads,
+            });
             self.scope_changed();
         }
     }
@@ -1866,6 +1937,7 @@ impl<'o> Context<'o> {
         let Some(state) = self.current_loop_store().and_then(|s| s.state.get_mut().as_mut()) else {
             return;
         };
+        state.current = Some(members);
         if state.read
             && let Some(object) = &state.object
         {
@@ -1873,6 +1945,77 @@ impl<'o> Context<'o> {
         } else {
             state.pending = Some(members);
         }
+    }
+
+    /// The item after the current one, when reading `last` already moved the
+    /// innermost loop to it.
+    pub(crate) fn take_loop_next(&mut self) -> Option<Option<Value>> {
+        self.current_loop_store()?.state.get_mut().as_mut()?.reads.as_mut()?.next.take()
+    }
+
+    fn loop_state(&mut self, name: &str) -> Option<&mut LoopState> {
+        let mut hidden = false;
+        let functions = self.functions.iter_mut().rev().take_while(|ctx| {
+            let searched = !hidden;
+            hidden |= ctx.hide_parent;
+            searched
+        });
+        functions
+            .chain(self.globals.iter_mut().rev())
+            .flat_map(|ctx| ctx.loops.iter_mut().rev())
+            .find_map(|store| store.state.get_mut().as_mut().filter(|state| state.name == name))
+    }
+
+    /// `last`, `length` or `rindex` read from the loop state `name` (`for`,
+    /// `tablerow`), `None` outside such a loop. See [`LoopReads`].
+    pub(crate) fn loop_member(&mut self, name: &str, member: &Variable, span: Span) -> Result<Option<Value>> {
+        let Some(LoopState { current: Some(current), reads: Some(reads), .. }) = self.loop_state(name) else {
+            return Ok(None);
+        };
+        let current = *current;
+        let following = usize::try_from(current.index).unwrap_or(0) + 1;
+        if &*member.name == "last" {
+            let Some(version) = reads.version else { return Ok(Some(Value::Bool(current.last))) };
+            if reads.next.is_some() || reads.take.is_some_and(|t| following >= t) {
+                return Ok(Some(Value::Bool(current.last)));
+            }
+            let (now, next) = match &reads.source {
+                Value::Array(a) => (a.version(), a.get(reads.skip + following)),
+                Value::Object(o) => {
+                    let (o, index) = (o.clone(), reads.skip + following);
+                    let next = o.entry_at(index).map(|(key, value)| self.new_pair(key, value));
+                    (o.version(), next)
+                }
+                _ => return Ok(Some(Value::Bool(current.last))),
+            };
+            if now != version {
+                return Err(RuntimeError::new(
+                    span,
+                    "Unexpected exception while accessing target expression: Collection was modified; enumeration operation may not execute.",
+                ));
+            }
+            let last = next.is_none();
+            if let Some(reads) = self.loop_state(name).and_then(|state| state.reads.as_mut()) {
+                reads.next = Some(next);
+            }
+            return Ok(Some(Value::Bool(last)));
+        }
+        let length = match reads.length {
+            Some(length) => length,
+            None => {
+                // taken out while counting: it borrows the context
+                let Some(mut reads) = self.loop_state(name).and_then(|state| state.reads.take()) else {
+                    return Ok(None);
+                };
+                let length = i64::try_from(reads.count(self, member.span)?).unwrap_or(i64::MAX);
+                reads.length = Some(length);
+                if let Some(state) = self.loop_state(name) {
+                    state.reads = Some(reads);
+                }
+                length
+            }
+        };
+        Ok(Some(Value::Int(if &*member.name == "length" { length } else { length - current.index - 1 })))
     }
 
     // ------------------------------------------------------------------
@@ -2090,6 +2233,28 @@ impl<'o> Context<'o> {
         Ok(self.to_string(value)?.unwrap_or_default())
     }
 
+    /// [`Self::to_string_or_empty`] with `formatter` applied to the numbers
+    /// and dates of `value`, at any depth (`object.format` with a culture).
+    pub fn to_string_with(&mut self, value: &Value, formatter: Arc<ScalarFormatter>) -> Result<String> {
+        let previous = self.scalar_formatter.replace(formatter);
+        let result = self.to_string_or_empty(value);
+        self.scalar_formatter = previous;
+        result
+    }
+
+    /// Converts a value to a string cut to `limit` UTF-16 units (plus `...`),
+    /// whatever the string limit of the context is.
+    pub(crate) fn truncated_text(&mut self, value: &Value, limit: usize) -> Result<Option<String>> {
+        let limits = (self.limits.limit_to_string, self.limits.string_limit_throws);
+        let state = (self.tostr_level, self.tostr_len);
+        (self.limits.limit_to_string, self.limits.string_limit_throws) = (limit, false);
+        (self.tostr_level, self.tostr_len) = (0, 0);
+        let result = self.stringify_core(value, false);
+        (self.limits.limit_to_string, self.limits.string_limit_throws) = limits;
+        (self.tostr_level, self.tostr_len) = state;
+        result
+    }
+
     fn stringify_core(&mut self, value: &Value, nested: bool) -> Result<Option<String>> {
         if self.tostr_level == 0 {
             self.tostr_len = 0;
@@ -2192,6 +2357,11 @@ impl<'o> Context<'o> {
         if max > 0 && self.tostr_len >= max {
             return Ok(Some(String::new()));
         }
+        if let Some(formatter) = self.scalar_formatter.clone()
+            && let Some(text) = formatter(self, value)?
+        {
+            return Ok(Some(text));
+        }
         Ok(Some(match value {
             Value::String(s) => {
                 if max > 0 && self.tostr_len + utf16_len(s) >= max {
@@ -2230,7 +2400,7 @@ impl<'o> Context<'o> {
                     return Ok(Some(out.text));
                 }
                 let rec_limit = self.limits.object_recursion_limit;
-                let scalar_ok = rec_limit == 0 || self.tostr_level < rec_limit;
+                let scalar_ok = (rec_limit == 0 || self.tostr_level < rec_limit) && self.scalar_formatter.is_none();
                 for (i, item) in items.enumerate() {
                     let item = &item;
                     if i & 0x3ff == 0 {

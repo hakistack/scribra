@@ -402,6 +402,10 @@ pub enum QuoteKind {
     Verbatim,
 }
 
+/// Largest magnitude of an integer literal or result, in bits: a 64-bit
+/// integer shifted by the largest supported amount (65 536).
+pub const MAX_INTEGER_BITS: u64 = 64 * 1024 + 64;
+
 /// A literal value.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Literal {

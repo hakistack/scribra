@@ -9,7 +9,7 @@
 [![CI](https://github.com/hakistack/scribra/actions/workflows/ci.yml/badge.svg)](https://github.com/hakistack/scribra/actions/workflows/ci.yml)
 [![License: BSD-2-Clause](https://img.shields.io/badge/license-BSD--2--Clause-blue.svg)](https://github.com/hakistack/scribra/blob/main/LICENSE)
 [![MSRV 1.88](https://img.shields.io/badge/MSRV-1.88-orange.svg)](https://github.com/hakistack/scribra/blob/main/Cargo.toml)
-[![Scriban 7.6.1](https://img.shields.io/badge/Scriban-7.6.1-purple.svg)](https://github.com/hakistack/scribra/blob/main/docs/compatibility-report.md)
+[![Scriban 7.7.0](https://img.shields.io/badge/Scriban-7.7.0-purple.svg)](https://github.com/hakistack/scribra/blob/main/docs/compatibility-report.md)
 [![unsafe forbidden](https://img.shields.io/badge/unsafe-forbidden-success.svg)](https://github.com/hakistack/scribra/blob/main/docs/security-model.md)
 
 [Quick start](#quick-start) ·
@@ -24,7 +24,7 @@
 
 Scribra renders templates, runs scripts and evaluates expressions inside
 your Rust program. It is written from scratch in Rust and speaks the
-[Scriban 7.6.1](https://github.com/scriban/scriban) language, checked
+[Scriban 7.7.0](https://github.com/scriban/scriban) language, checked
 against the real engine on more than 20,000 cases. It is built to run
 templates you did not write.
 
@@ -273,14 +273,14 @@ Scribra to user input. Host functions you register are trusted code.
 
 ## Compatibility
 
-Scribra is an independent implementation. It uses Scriban 7.6.1 as its
+Scribra is an independent implementation. It uses Scriban 7.7.0 as its
 behavioral reference, and every number below comes from an automated run.
 
-| Verified against Scriban 7.6.1 | Result |
+| Verified against Scriban 7.7.0 | Result |
 |---|---:|
 | Upstream test fixtures (supported categories) | **149 / 149** |
-| Builtin documentation examples | **117 / 117** |
-| Differential cases with byte-identical output | **20,727 / 20,921** (99.07%) |
+| Builtin documentation examples | **118 / 118** |
+| Differential cases with byte-identical output | **20,777 / 20,971** (99.07%) |
 
 The remaining differential cases are
 [documented divergences](https://github.com/hakistack/scribra/blob/main/docs/compatibility-matrix.md). The Liquid fixtures

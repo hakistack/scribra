@@ -143,7 +143,10 @@ pub(crate) fn fail(args: &Args, message: impl Into<String>) -> RuntimeError {
 pub(crate) fn verify_len(ctx: &Context<'_>, args: &Args, length: u64) -> Result<()> {
     let limit = ctx.limits.limit_to_string;
     if limit > 0 && length > limit as u64 {
-        return Err(fail(args, format!("The resulting string length exceeds the configured LimitToString `{limit}`.")));
+        return Err(RuntimeError::limit(
+            args.span(),
+            format!("The resulting string length exceeds the configured LimitToString `{limit}`."),
+        ));
     }
     Ok(())
 }

@@ -6,7 +6,7 @@
 use base64::Engine as _;
 use hmac::{Hmac, KeyInit, Mac};
 use md5::Md5;
-use scribra_runtime::{Args, Context, ParamKind, Result, Value};
+use scribra_runtime::{Args, Context, ParamKind, Result, RuntimeError, Value};
 use sha1::Sha1;
 use sha2::{Digest, Sha256, Sha512};
 
@@ -246,6 +246,9 @@ fn replace_first(text: &str, pattern: &str, replace: &str, from_end: bool) -> St
 }
 
 fn slice(text: &str, start: i64, length: Option<i64>) -> String {
+    if let Some(length) = length {
+        return slice1(text, start, length);
+    }
     let units = to_utf16(text);
     let len = units.len() as i64;
     if units.is_empty() || start >= len {
@@ -255,27 +258,17 @@ fn slice(text: &str, start: i64, length: Option<i64>) -> String {
     if start < 0 {
         start += len;
     }
-    let mut length = length.unwrap_or(len);
     if start < 0 {
-        if start + length <= 0 {
-            return String::new();
-        }
-        length += start;
-        start = 0;
-    }
-    if start + length > len {
-        length = len - start;
-    }
-    if length <= 0 {
+        // before the beginning of the text: no remaining characters
         return String::new();
     }
-    from_utf16(&units[start as usize..(start + length) as usize])
+    from_utf16(&units[start as usize..])
 }
 
 fn slice1(text: &str, start: i64, length: i64) -> String {
     let units = to_utf16(text);
     let len = units.len() as i64;
-    if units.is_empty() || start > len || length <= 0 {
+    if units.is_empty() || start >= len || length <= 0 {
         return String::new();
     }
     let mut start = start;
@@ -370,30 +363,6 @@ fn parse_float(text: &str) -> Option<f64> {
     cleaned.parse().ok()
 }
 
-fn split_regex_whitespace(text: &str) -> Vec<&str> {
-    // Regex.Split(text, @"\s+") keeps a leading empty entry.
-    let mut words = Vec::new();
-    let mut start = 0;
-    let mut in_space = false;
-    for (i, c) in text.char_indices() {
-        if c.is_whitespace() {
-            if !in_space {
-                words.push(&text[start..i]);
-                in_space = true;
-            }
-        } else if in_space {
-            start = i;
-            in_space = false;
-        }
-    }
-    if in_space {
-        words.push("");
-    } else {
-        words.push(&text[start..]);
-    }
-    words
-}
-
 fn hash<D: Digest>(text: &str) -> String {
     hex(&D::digest(text.as_bytes()))
 }
@@ -411,8 +380,8 @@ fn hmac_hex<M: Mac + KeyInit>(text: &str, key: &str) -> String {
 fn pad_check(ctx: &Context<'_>, args: &Args, width: i64) -> Result<()> {
     let limit = ctx.limits.limit_to_string;
     if limit > 0 && width > limit as i64 {
-        return Err(fail(
-            args,
+        return Err(RuntimeError::limit(
+            args.span(),
             format!("Padding width `{width}` exceeds the configured LimitToString `{limit}`. (Parameter 'width')"),
         ));
     }
@@ -600,6 +569,10 @@ pub(crate) fn namespace() -> scribra_runtime::Object {
             s.push_str(t);
         }))
     });
+    // Marks text as already encoded for the reference engine's opt-in
+    // `ValueEncoder`. Without one it is the text itself: `auto_escape` still
+    // encodes it, `html.raw` is what needs the `raw_html` capability.
+    ns.add("raw", &[req("text", Str)], |_, args| Ok(args.take(0)));
     ns.add("remove", &[req("text", Str), req("remove", Str)], |_, args| {
         let text = args.get(0).clone();
         let (Some(t), Some(r)) = (opt_str(&text), opt_str(args.get(1))) else { return Ok(text) };
@@ -693,7 +666,14 @@ pub(crate) fn namespace() -> scribra_runtime::Object {
         } else if pattern.is_empty() {
             vec![Value::from(text)]
         } else {
-            text.split(pattern).filter(|s| !s.is_empty()).map(Value::from).collect()
+            // one step per separator, and one for the text after the last
+            let parts: Vec<&str> = text.split(pattern).collect();
+            let steps = parts.len() - usize::from(parts.last().is_some_and(|last| last.is_empty()));
+            ctx.enter_loop_scope();
+            let stepped = ctx.step_loop_internal(args.span(), steps as u64);
+            ctx.exit_loop_scope();
+            stepped?;
+            parts.into_iter().filter(|s| !s.is_empty()).map(Value::from).collect()
         };
         Ok(iterator(ctx, items))
     });
@@ -766,25 +746,28 @@ pub(crate) fn namespace() -> scribra_runtime::Object {
         out.push_str(ellipsis);
         Ok(Value::from(out))
     });
-    ns.add("truncatewords", &[req("text", Str), req("count", Int), opt("ellipsis", Str, Value::Null)], |_, args| {
+    ns.add("truncatewords", &[req("text", Str), req("count", Int), opt("ellipsis", Str, Value::Null)], |ctx, args| {
         let text = str_or_empty(args.get(0));
-        let mut count = int_arg(args.get(1));
-        let ellipsis = opt_str(args.get(2)).unwrap_or("...");
         if text.is_empty() {
             return Ok(Value::from(""));
         }
+        let count = usize::try_from(int_arg(args.get(1))).unwrap_or(0);
+        let ellipsis = opt_str(args.get(2)).unwrap_or("...");
         let mut out = String::new();
-        for (i, word) in split_regex_whitespace(text).into_iter().enumerate() {
-            if count <= 0 {
-                break;
-            }
+        let mut words = text.split_whitespace();
+        for (i, word) in words.by_ref().take(count).enumerate() {
             if i > 0 {
                 out.push(' ');
             }
             out.push_str(word);
-            count -= 1;
+        }
+        if words.next().is_none() {
+            // no more words than `count`: the text as it is
+            verify_len(ctx, args, utf16_len(text) as u64)?;
+            return Ok(args.take(0));
         }
         out.push_str(ellipsis);
+        verify_len(ctx, args, utf16_len(&out) as u64)?;
         Ok(Value::from(out))
     });
     ns.add("upcase", &[req("text", Str)], |_, args| Ok(change_case(args.take(0), upper_char, true)));

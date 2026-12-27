@@ -4,7 +4,7 @@
 //!
 //! Each namespace is a frozen object of host functions sharing the runtime's
 //! host-function ABI. Function names, parameters, defaults and messages
-//! follow the reference engine's builtins (Scriban 7.6.1).
+//! follow the reference engine's builtins (Scriban 7.7.0).
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]

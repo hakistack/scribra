@@ -1,6 +1,6 @@
 # Compatibility matrix
 
-Feature-level status of Scribra against **Scriban 7.6.1**. For the
+Feature-level status of Scribra against **Scriban 7.7.0**. For the
 automatically generated numbers, see [compatibility-report.md](compatibility-report.md).
 
 ## Statuses
@@ -45,6 +45,7 @@ Every row marked Verified is backed by tests that run in CI.
 | Bitwise `&`, `\|`, shifts `<<`, `>>` | Verified compatible | F, X |
 | Ranges `..` and `..<`, including BigInteger bounds (always lazy) | Verified compatible | F, X (`bigint-range-*`) |
 | Array and range operators (`+ - * / %` on lists, iterators) | Verified compatible | F (121-array-binary), X |
+| Loop steps charged by lazy sequences, and their nesting limit | Intentionally divergent | ADR 0007: Scribra builds a lazy sequence once. Scriban counts its items each time it is read, and refuses more than 100 nested sequences |
 | `??` and `?!` | Verified compatible | F, X |
 | String concatenation and repetition | Verified compatible | F, X |
 | Unary `-`, `+`, `!`, `^` (pointer), `@` function pointer | Verified compatible | F, X (57 unary cases) |
@@ -54,7 +55,7 @@ Every row marked Verified is backed by tests that run in CI.
 | Assignment and compound assignment, `++`/`--` | Verified compatible | F, X |
 | Object and array initializers | Verified compatible | F, X |
 | Scientific mode (`Language::Scientific`) | Verified compatible | F (`121-array-binary(scientific)`) |
-| Runtime error messages and locations | Verified compatible | F, X |
+| Runtime error messages and locations | Verified compatible | F, X. One difference: when named arguments are out of order, an invalid culture is reported at the culture argument; Scriban points at the argument in that position |
 | Integer type names in messages (`-2147483648` is `long` in Scriban) | Intentionally divergent | ADR 0007; 92 listed X cases |
 
 ## Language: statements
@@ -64,7 +65,7 @@ Every row marked Verified is backed by tests that run in CI.
 | `if` / `else if` / `else` / `end` | Verified compatible | F (200-statements), X |
 | `case` / `when` / `else` | Verified compatible | F, X |
 | `for` with `offset:`, `limit:`, `reversed`; `for.index`, `for.first`, etc. | Verified compatible | F, X (`for-window-*`) |
-| Changing the iterated collection inside `for` (`Collection was modified`, live reads under `offset`/`limit`, snapshot under `reversed`) | Verified compatible | X (`for-mutation-*`, `for-object-*`, `for-offset-*`, `for-reversed-buffered`, `tablerow-mutation`) |
+| Changing the iterated collection inside `for` (`Collection was modified`, snapshot under `reversed`) | Verified compatible | X (`for-mutation-*`, `for-object-*`, `for-offset-*`, `for-reversed-buffered`, `tablerow-mutation`) |
 | `while`, `break`, `continue` | Verified compatible | F |
 | `tablerow` | Verified compatible | F, X (`tablerow-window`) |
 | `capture` | Verified compatible | F |
@@ -86,9 +87,9 @@ Every row marked Verified is backed by tests that run in CI.
 | `math` | Verified compatible | F, D (11/11), X | `math.random` and `math.uuid` produce different random values by nature, and their examples are excluded. They use xorshift (ADR 0016). |
 | `object` | Verified compatible | D (13/13), X | Key/value pairs are objects, not `KeyValuePair`: intentionally divergent, 3 listed X cases (ADR 0007). `object.to_json` writes a BigInteger as a number, where .NET writes its properties: intentionally divergent, 1 listed X case. |
 | `regex` | Partial | D (6/6), X | Uses the linear-time `regex` crate. .NET-only constructs (backreferences, lookaround, ...) are rejected with an error: intentionally divergent (ADR 0012). |
-| `string` | Verified compatible | D (46/46), X | Strings enumerate as 1-char strings, not `char`: intentionally divergent, 97 listed X cases (ADR 0007). |
+| `string` | Verified compatible | D (47/47), X | `string.raw` returns its text; `auto_escape` still encodes it (ADR 0028). Strings enumerate as 1-char strings, not `char`: intentionally divergent, 97 listed X cases (ADR 0007). |
 | `timespan` | Verified compatible | D (5/5), X | |
-| Cultures (`culture` arguments) | Partial | X | Covers invariant plus a small table of cultures, with ICU-like fallback for unknown names (ADR 0013). Other cultures format with fallback data. |
+| Cultures (`culture` arguments) | Partial | X | Accepts the culture names .NET 10 installs and rejects the others. Has data for the invariant culture and five more; the rest format with the data of their language, or else invariant data (ADR 0013). |
 
 ## Frontends and tooling
 

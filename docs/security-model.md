@@ -95,9 +95,9 @@ or `None` disables a budget. Exceeding one produces a structured error
 
 | Field | Default | `Limits::strict()` | What it bounds |
 |---|---:|---:|---|
-| `loop_limit` | 1000 | 100 000 | iterations of one outermost loop nest, cumulative across nested loops, loops in called functions, builtin internal iterations and lazy list operations; also the size of a range expression |
+| `loop_limit` | 1000 | 100 000 | iterations of one outermost loop nest, cumulative across nested loops, loops in called functions, items skipped by `offset` or buffered by `reversed`, builtin internal iterations, list operators and `^` expansion; also the size of a range expression |
 | `recursion_limit` | 100 | 64 | depth of function calls and includes |
-| `limit_to_string` | 1 048 576 | 1 048 576 | UTF-16 length of one value-to-string conversion and of string multiplication; default output cap |
+| `limit_to_string` | 1 048 576 | 1 048 576 | UTF-16 length of one value-to-string conversion and of the result of string multiplication, concatenation, interpolation and the builtins that build strings; default output cap |
 | `output_limit` | `None` (falls back to `limit_to_string`) | `Some(4 MiB)` | total rendered output, including capture buffers |
 | `output_limit_throws` | `false` (truncate with `...`) | `true` | fail instead of truncating the output |
 | `string_limit_throws` | `false` (truncate with `...`) | `true` | fail instead of truncating a conversion |
@@ -109,9 +109,9 @@ or `None` disables a budget. Exceeding one produces a structured error
 
 Other bounds that are always on:
 
-- **Integers**: results are limited to `MAX_BIGINT_BITS` (1 048 576 + 64
-  bits) and shift amounts to `MAX_SHIFT` (1 048 576), checked before the
-  work is done (`2 ^ 100000000` in Scientific mode, `1 << 100000000`).
+- **Integers**: literals and results are limited to `MAX_INTEGER_BITS`
+  (65 536 + 64 bits) and shift amounts to `MAX_SHIFT` (65 536), checked
+  before the work is done (`2 ^ 100000000` in Scientific mode, `1 << 100000000`).
 - **Ranges** larger than `loop_limit` are rejected when created. Ranges are
   lazy whatever their bounds, and `for`/`tablerow` read their source by
   index, so with every limit disabled (`Limits::unlimited()`) a loop over
@@ -121,8 +121,8 @@ Other bounds that are always on:
   polls cancellation and the timeout, and is refused whatever the limits
   when the range is longer than any vector can hold, so no capacity
   computation can overflow.
-- **String multiplication** is checked against `limit_to_string` before
-  allocation.
+- **String multiplication and concatenation** are checked against
+  `limit_to_string` before allocation.
 - **Growing an array by index** (`a[i] = x` past the end, with the relaxed
   indexer) is checked against `max_collection_size`. The memory is
   reserved fallibly first, so a request the allocator refuses fails with a

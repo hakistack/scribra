@@ -2,7 +2,7 @@
 
 use std::fmt::Write as _;
 
-use scribra_runtime::{Args, Context, Object, ParamKind, Result, RuntimeError, TimeSpan, Value};
+use scribra_runtime::{Args, Context, ErrorKind, Object, ParamKind, Result, RuntimeError, Span, TimeSpan, Value};
 use scribra_syntax::numfmt::{write_f32, write_f64};
 use scribra_syntax::{ParserOptions, ScriptMode, SourceFile};
 
@@ -17,7 +17,7 @@ use ParamKind::{Any, OptionalString as Str};
 fn parse(ctx: &Context<'_>, text: &str, mode: ScriptMode) -> std::result::Result<scribra_syntax::ast::Page, String> {
     let options =
         ParserOptions { mode, lang: ctx.environment().include_parser_options.lang, ..ParserOptions::default() };
-    let source = SourceFile::new("<eval>", text);
+    let source = SourceFile::new("<input>", text);
     let parsed = scribra_syntax::parse(&source, options);
     if parsed.has_errors() {
         return Err(parsed.diagnostics.to_string());
@@ -26,8 +26,12 @@ fn parse(ctx: &Context<'_>, text: &str, mode: ScriptMode) -> std::result::Result
 }
 
 /// Wraps an error raised while evaluating `object.eval` input like the
-/// reference engine (an `ArgumentException` on `value`).
-fn eval_error(args: &Args, error: &RuntimeError) -> RuntimeError {
+/// reference engine (an `ArgumentException` on `value`). Limits, timeouts
+/// and cancellation stay what they are, so hosts can tell them apart.
+fn eval_error(args: &Args, error: RuntimeError) -> RuntimeError {
+    if matches!(error.kind(), ErrorKind::ResourceLimit | ErrorKind::Timeout | ErrorKind::Cancelled) {
+        return error;
+    }
     fail(args, format!("{} (Parameter 'value')", error.to_reference_string()))
 }
 
@@ -43,7 +47,7 @@ fn eval(ctx: &mut Context<'_>, args: &Args, template: bool) -> Result<Value> {
                     Ok(p) => p,
                     Err(messages) => {
                         let inner = RuntimeError::new(span, messages).in_source(ctx.current_source());
-                        return Err(eval_error(args, &inner));
+                        return Err(eval_error(args, inner));
                     }
                 };
                 let source = ctx.current_source().clone();
@@ -62,7 +66,7 @@ fn eval(ctx: &mut Context<'_>, args: &Args, template: bool) -> Result<Value> {
                     ctx.evaluate_page(&page)
                 };
                 ctx.set_current_source(source);
-                outcome.map_err(|e| eval_error(args, &e))
+                outcome.map_err(|e| eval_error(args, e))
             })();
             ctx.exit_recursive();
             result
@@ -353,21 +357,34 @@ pub(crate) fn namespace() -> Object {
         if let Some(num) = Num::from_value(&value) {
             return format_number_value(args, &num, &format, culture_name.as_deref());
         }
+        if !matches!(value, Value::DateTime(_) | Value::TimeSpan(_) | Value::Object(_)) {
+            let shown = crate::util::display(ctx, &value)?;
+            return Err(RuntimeError::new(args.span(), format!("Unexpected `{shown}`. Must be a formattable object")));
+        }
+        let culture = match &culture_name {
+            Some(name) => culture::find(name).map_err(|m| fail(args, m))?,
+            None => &culture::INVARIANT,
+        };
         match &value {
             Value::DateTime(d) => {
-                let culture = match &culture_name {
-                    Some(name) => culture::find(name).map_err(|m| fail(args, m))?,
-                    None => &culture::INVARIANT,
-                };
                 crate::datefmt::format(*d, &format, culture).map(Value::from).map_err(|m| fail(args, m))
             }
             Value::TimeSpan(t) => format_timespan(*t, &format).map(Value::from).map_err(|m| fail(args, m)),
-            // `ScriptObject` is `IFormattable`: it formats as its members.
-            Value::Object(_) => Ok(Value::from(crate::util::display(ctx, &value)?)),
-            other => {
-                let shown = crate::util::display(ctx, other)?;
-                Err(RuntimeError::new(args.span(), format!("Unexpected `{shown}`. Must be a formattable object")))
+            // `ScriptObject` is `IFormattable`: it formats like output, with
+            // its numbers and dates in the culture.
+            other if culture_name.is_some() => {
+                let formatter = move |ctx: &mut Context<'_>, item: &Value| match item {
+                    Value::DateTime(d) => crate::date::format_in_culture(ctx, *d, culture).map(Some),
+                    _ => match Num::from_value(item) {
+                        Some(num) => crate::numfmt::format(&num, "", culture)
+                            .map(Some)
+                            .map_err(|m| RuntimeError::new(Span::default(), m)),
+                        None => Ok(None),
+                    },
+                };
+                ctx.to_string_with(other, std::sync::Arc::new(formatter)).map(Value::from)
             }
+            other => Ok(Value::from(ctx.to_string_or_empty(other)?)),
         }
     });
     ns.add("has_key", &[req("value", ParamKind::Dictionary), req("key", Str)], |_, args| {

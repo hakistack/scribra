@@ -21,6 +21,7 @@ String functions available through the builtin object 'string`.
 - [`string.lstrip`](#stringlstrip)
 - [`string.pluralize`](#stringpluralize)
 - [`string.prepend`](#stringprepend)
+- [`string.raw`](#stringraw)
 - [`string.remove`](#stringremove)
 - [`string.remove_first`](#stringremove_first)
 - [`string.remove_last`](#stringremove_last)
@@ -121,7 +122,8 @@ string.capitalize <text>
 
 #### Description
 
-Converts the first character of the passed string to a upper case character.
+Converts the first character of the passed string to an upper case character.
+The conversion does not depend on the current culture: `i` becomes `I` also in the Turkish and Azerbaijani cultures, and the dotless i (U+0131) becomes `I`.
 
 #### Arguments
 
@@ -150,7 +152,8 @@ string.capitalizewords <text>
 
 #### Description
 
-Converts the first character of each word in the passed string to a upper case character.
+Converts the first character of each word in the passed string to an upper case character.
+The conversion does not depend on the current culture: `i` becomes `I` also in the Turkish and Azerbaijani cultures, and the dotless i (U+0131) becomes `I`.
 
 #### Arguments
 
@@ -297,6 +300,7 @@ string.ends_with <text> <value>
 #### Description
 
 Returns a boolean indicating whether the input string ends with the specified string `value`.
+The comparison is ordinal: case-sensitive and independent of the current culture.
 
 #### Arguments
 
@@ -500,6 +504,42 @@ The two strings concatenated
 > **output**
 ```html
 Hello World
+```
+
+### `string.raw`
+
+```
+string.raw <text>
+```
+
+#### Description
+
+Marks a string as raw text, so that it is written as-is instead of being encoded by `TemplateContext.ValueEncoder`.
+
+#### Arguments
+
+- `text`: The input string
+
+#### Returns
+
+The input string as raw text, or null if the input is null.
+
+#### Exceptions
+
+- `System.ArgumentNullException`: The template context is null.
+
+#### Examples
+
+Only use this function with a text that is safe to write as-is. A function or an operator that builds a new
+text from a raw text returns a regular value. Without a `TemplateContext.ValueEncoder`, values are not
+encoded and this function returns the input string unchanged.
+> **input** [Try out](/?template=%7B%7B%20%22%3Cb%3Ebold%3C%2Fb%3E%22%20%7C%20string.raw%20%7D%7D&model=%7B%7D)
+```scriban-html
+{{ "{{" }} "<b>bold</b>" | string.raw {{ "}}" }}
+```
+> **output**
+```html
+<b>bold</b>
 ```
 
 ### `string.remove`
@@ -722,14 +762,15 @@ string.slice <text> <start> <length>?
 
 #### Description
 
-The slice returns a substring, starting at the specified index. An optional second parameter can be passed to specify the length of the substring.
-If no second parameter is given, a substring with the remaining characters will be returned.
+Returns a substring starting at `start`. If `length` is omitted or `null`, returns the rest of the string, or an empty string if `start` is out of bounds.
+With a numeric `length`, only the part of the requested range that overlaps the string is returned.
+For example, `"test" | string.slice (-5) 3` returns `"te"`, but `"test" | string.slice (-5)` returns `""`.
 
 #### Arguments
 
 - `text`: The input string
-- `start`: The starting index character where the slice should start from the input `text` string
-- `length`: The number of character. Default is 0, meaning that the remaining of the string will be returned.
+- `start`: The zero-based starting index. Negative values count from the end of the string.
+- `length`: The number of characters to request. Zero or negative values return an empty string.
 
 #### Returns
 
@@ -760,14 +801,14 @@ string.slice1 <text> <start> <length: 1>?
 
 #### Description
 
-The slice returns a substring, starting at the specified index. An optional second parameter can be passed to specify the length of the substring.
-If no second parameter is given, a substring with the first character will be returned.
+Returns the character at `start`, or an empty string if `start` is out of bounds.
+With a numeric `length`, returns the same substring as `string.slice`.
 
 #### Arguments
 
 - `text`: The input string
-- `start`: The starting index character where the slice should start from the input `text` string
-- `length`: The number of character. Default is 1, meaning that only the first character at `start` position will be returned.
+- `start`: The zero-based starting index. Negative values count from the end of the string.
+- `length`: The number of characters to request. Defaults to 1. Zero or negative values return an empty string.
 
 #### Returns
 
@@ -836,6 +877,7 @@ string.starts_with <text> <value>
 #### Description
 
 Returns a boolean indicating whether the input string starts with the specified string `value`.
+The comparison is ordinal: case-sensitive and independent of the current culture.
 
 #### Arguments
 
@@ -1072,8 +1114,8 @@ string.truncatewords <text> <count> <ellipsis>?
 
 #### Description
 
-Truncates a string down to the number of words passed as the first parameter.
-An ellipsis (...) is appended to the truncated string.
+Truncates a string down to the number of words passed as the first parameter, enforcing the context's string allocation limit.
+An ellipsis (...) is appended to the truncated string. A string with no more words than `count` is returned unchanged.
 
 #### Arguments
 
@@ -1084,6 +1126,11 @@ An ellipsis (...) is appended to the truncated string.
 #### Returns
 
 The truncated input string
+
+#### Exceptions
+
+- `System.ArgumentNullException`: The template context is null.
+- `System.InvalidOperationException`: The resulting string exceeds LimitToString.
 
 #### Examples
 

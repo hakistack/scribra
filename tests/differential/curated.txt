@@ -346,3 +346,103 @@ d
 {{ 1.7e308 | math.format '0%' }} {{ 1.7e308 | math.format '0E0%' }} {{ 1e308 | math.format '0E0%' }} {{ 123.456 | math.format '0.0‰' }}
 === date-parse-offset-overflow
 {{ date.parse '10:00 +99999999999999999999' }} {{ date.parse 'not a date' }}
+=== error-value-format
+{{ x = {a: 1, 'b c': [true, null, "q", 1.5], d: date.parse '2024-02-29'}; -x }}
+=== error-value-cut
+{{ x = "ab" * 200; x | math.abs }}
+=== error-value-cut-list
+{{ -(1..500) }}
+=== error-value-big-integer
+{{ x = [1 << 2000]; x.k = 1; (1 << 2000) ^ 1 }}
+=== error-value-self-reference
+{{ a = {}; a.a = a; a ^ 1 }}
+=== integer-literal-exponent
+{{ 1000e-2 }}|{{ 0e99999999999 }}|{{ 1e19747 > 0 }}|{{ 0x00000000000000000005 }}
+=== integer-literal-too-large
+{{ 1e19748 }}
+=== integer-literal-huge-exponent
+{{ 1e99999999999999999999 }}
+=== binary-literal-fraction
+{{ 0b101.0110 }}|{{ 0b0.0 }}|{{ 0b1.1f }}
+=== shift-bounds
+{{ (1 << 65536) >> 65535 }}|{{ 0 << 65536 }}
+=== shift-too-large
+{{ 1 << 65537 }}
+=== shift-right-negative-grows
+{{ (1 << 100) >> -65500 }}
+=== conditional-unary-operand
+{{ func f(p); ret 7; end; true ? -1 : 2 }}|{{ true ? -f 1 : 2 }}|{{ false ? 1 : !true }}|{{ [true ? -1 : 1, 2] }}
+=== printed-operators
+{{ x = 1; y = 2; a[x ? !(- -x) : x + +y] }}
+=== culture-aliases
+{{ 5 | math.format "0" "zh-CN" }}{{ 5 | math.format "0" "ZH-CHS" }}{{ 5 | math.format "0" "no" }}{{ 5 | math.format "0" "sr-RS" }}{{ 5 | math.format "0" "" }}
+=== culture-unknown
+{{ 5 | math.format "0" "xx-YY" }}
+=== culture-underscore
+{{ date.parse "2024-01-02" | date.to_string "%Y" "fr_FR" }}
+=== object-format-culture-unknown
+{{ {a: 1} | object.format "N" "xx" }}
+=== slice-outside
+{{ "test" | string.slice (-5) }}|{{ "test" | string.slice (-5) 3 }}|{{ "test" | string.slice (-9) 3 }}|{{ "test" | string.slice 1 0 }}|{{ "test" | string.slice1 4 }}|{{ "test" | string.slice1 (-6) 3 }}|{{ "test" | string.slice 2 2147483647 }}
+=== truncatewords-whitespace
+{{ " a  b\n c " | string.truncatewords 3 }}|{{ " a  b\n c " | string.truncatewords 2 }}|{{ "a b" | string.truncatewords 0 }}|{{ "  " | string.truncatewords 0 }}
+=== capitalize-dotless-i
+{{ "ıa" | string.capitalize }}|{{ "ıa ıb" | string.capitalizewords }}
+=== string-raw
+{{ "<b>" | string.raw }}|{{ null | string.raw | object.typeof }}|{{ [1] | string.raw | object.typeof }}
+=== split-steps
+{{ ("a," * 1001) | string.split "," }}
+=== concatenation-limit
+{{ s = "x" * 1048576; t = s + ""; t + "y" }}
+=== interpolation-limit
+{{ s = "x" * 1048575; t = $"{s}{1}"; t = $"{s}{12}" }}
+=== truncatewords-limit
+{{ s = ("x" * 1048570) + " b"; s | string.truncatewords 1 "123456" | string.size }}|{{ s | string.truncatewords 1 "1234567" | string.size }}
+=== include-join-limit
+{{ s = "x" * 1048575; include_join ["ab", "cd"] "" s }}
+=== regex-matches-steps
+{{ ("ab" * 334) | regex.matches "(a)(b)" | array.size }}
+=== regex-split-steps
+{{ ("ab" * 501) | regex.split "(a)" | array.size }}
+=== sort-path-limit
+{{ [{a: 1}] | array.sort "a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a" }}
+=== sort-path-steps
+{{ y = []; z = []; for i in 1..200; o = {a: {b: {c: 0 - i}}}; z[i - 1] = o; if i < 200; y[i - 1] = o; end; end; y | array.sort "a.b.c" | array.first }}|{{ z | array.sort "a.b.c" | array.first }}
+=== for-limit-zero-else
+{{ for x in (1..3) limit: 0 }}{{ x }}{{ else }}none{{ end }}|{{ for x in (1..3) limit: -1 }}{{ x }}{{ end }}
+=== for-offset-steps
+{{ for y in 1..2; for x in (1..499) offset: 498; x; end; end }}|{{ for y in 1..2; for x in (1..500) offset: 498; x; end; end }}
+=== for-reversed-steps
+{{ for x in (1..999) reversed limit: 1 }}{{ x }}{{ end }}|{{ for x in (1..1000) reversed limit: 1 }}{{ x }}{{ end }}
+=== for-length-steps
+{{ for x in 1..500 }}{{ if for.first; for.rindex; end }}{{ end }}|{{ for x in 1..501 }}{{ if for.first; for.rindex; end }}{{ end }}
+=== for-last-moves-on
+{{ a = [1, 2, 3]; for x in a }}{{ x }}{{ if for.first; for.last; a[1] = 9; else; x ^ 1; end }}{{ end }}
+=== for-last-taken
+{{ a = [1, 2, 3, 4]; for x in a offset: 1 limit: 2 }}{{ x }}{{ if x == 3; a[3] = 9; for.last; end }},{{ end }}
+=== tablerow-columns-kept
+{{ tablerow x in (1..5) cols: 2 limit: 3 }}{{ x }}{{ end }}
+=== eval-keeps-errors
+{{ "1 + 1" | object.eval }}|{{ "x = 1; y = 2; x + y" | object.eval }}
+=== array-shift-steps
+{{ y = (1..999) | array.sort; z = (1..1000) | array.sort; y << 1 | array.size }}|{{ z << 1 | array.size }}
+=== array-prepend-steps
+{{ y = (1..999) | array.sort; z = (1..1000) | array.sort; 1 >> y | array.size }}|{{ 1 >> z | array.size }}
+=== array-divide-steps
+{{ z = (1..1000) | array.sort; for i in 1..9; q = z / 10; end; q | array.size }}|{{ for i in 1..10; q = z / 10; end }}
+=== array-modulus-steps
+{{ y = (1..499) | array.sort; z = (1..500) | array.sort; for i in 1..2; q = y % 100; end; q }}|{{ for i in 1..2; q = z % 100; end }}
+=== array-compare-steps
+{{ y = (1..499) | array.sort; z = (1..500) | array.sort; for i in 1..2; y == y; end }}|{{ for i in 1..2; z == z; end }}
+=== array-copied-operand-steps
+{{ z = (1..300) | array.sort; z == (1..300) }}|{{ for i in 1..2; z == (1..300); end }}
+=== range-compare-steps
+{{ y = (1..333) | array.sort; z = (1..334) | array.sort; (1..333) == y }}|{{ (1..334) == z }}
+=== expand-steps
+{{ func n; $.size; end; y = (1..500) | array.sort; z = (1..501) | array.sort; n(^y, ^y) }}|{{ n(^z, ^z) }}
+=== object-format-culture
+{{ x = {d: date.parse "2024-02-03", n: [-1.5, {m: 2.25}], s: "1.5"}; x | object.format "" "fr-FR" }}|{{ x }}|{{ x | object.format "" }}
+=== culture-with-newline
+{{ 1.5 | math.format "N" "a\nb" }}
+=== eval-error-source
+{{ "1 << 99999" | object.eval }}
